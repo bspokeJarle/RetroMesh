@@ -1,4 +1,5 @@
 using RetroMesh.Engine;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Vortice.D3DCompiler;
@@ -10,6 +11,19 @@ using static Vortice.Direct3D11.D3D11;
 using static Vortice.DXGI.DXGI;
 
 namespace RetroMesh.Rendering.Direct3D11;
+
+public readonly record struct Direct3D11RenderTimings(
+    double SortMs,
+    double BuildMs,
+    double BufferMs,
+    double UploadMs,
+    double SetupMs,
+    double DrawMs,
+    double PresentMs,
+    int TriangleCount,
+    int BatchCount,
+    int UploadBytes,
+    bool BufferResized);
 
 public sealed class Direct3D11ProjectedTriangleRenderer :
     IProjectedTriangleRenderer<ProjectedTriangleMesh>, IDisposable
@@ -195,6 +209,8 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     public FeatureLevel FeatureLevel { get; }
     public Direct3D11TextureRegistry Textures => textureRegistry;
     public bool VerticalSync { get; set; } = true;
+    public bool CapturePerformanceTimings { get; set; }
+    public Direct3D11RenderTimings LastPerformanceTimings { get; private set; }
     public Color4 ClearColor { get; set; } = new(0.02f, 0.03f, 0.045f, 1f);
     public float ShadeNearZ { get; set; } = -1200f;
     public float ShadeFarZ { get; set; } = 1800f;
@@ -263,13 +279,21 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(projectedTriangles);
 
+        bool measure = CapturePerformanceTimings;
+        long startTick = measure ? Stopwatch.GetTimestamp() : 0;
+
         // The depth buffer resolves opaque overlap per pixel, but the blend state is
         // alpha-blended, so translucent triangles must still be submitted back-to-front.
         ProjectedTriangleRenderMath.SortTrianglesByDepth(projectedTriangles);
+        long sortTick = measure ? Stopwatch.GetTimestamp() : 0;
         BuildVerticesAndBatches(projectedTriangles);
+        long buildTick = measure ? Stopwatch.GetTimestamp() : 0;
         renderingTriangleCount = vertices.Count / 3;
+        bool bufferResized = vertices.Count > vertexCapacity;
         EnsureVertexBuffer(vertices.Count);
+        long bufferTick = measure ? Stopwatch.GetTimestamp() : 0;
         UploadVertices();
+        long uploadTick = measure ? Stopwatch.GetTimestamp() : 0;
 
         context.OMSetRenderTargets(renderTarget!, depthStencilView);
         context.OMSetBlendState(blendState);
@@ -284,6 +308,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         context.VSSetShader(vertexShader);
         context.PSSetShader(pixelShader);
         context.PSSetSampler(0, sampler);
+        long setupTick = measure ? Stopwatch.GetTimestamp() : 0;
 
         foreach (TriangleDrawBatch batch in batchBuilder.Batches)
         {
@@ -291,7 +316,26 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             context.Draw((uint)batch.VertexCount, (uint)batch.StartVertex);
         }
 
+        long drawTick = measure ? Stopwatch.GetTimestamp() : 0;
+
         swapChain.Present(VerticalSync ? 1u : 0u, PresentFlags.None).CheckError();
+        if (measure)
+        {
+            long presentTick = Stopwatch.GetTimestamp();
+            double toMs = 1000d / Stopwatch.Frequency;
+            LastPerformanceTimings = new Direct3D11RenderTimings(
+                (sortTick - startTick) * toMs,
+                (buildTick - sortTick) * toMs,
+                (bufferTick - buildTick) * toMs,
+                (uploadTick - bufferTick) * toMs,
+                (setupTick - uploadTick) * toMs,
+                (drawTick - setupTick) * toMs,
+                (presentTick - drawTick) * toMs,
+                renderingTriangleCount,
+                batchBuilder.Batches.Count,
+                vertices.Count * VertexStride,
+                bufferResized);
+        }
     }
 
     private void BuildVerticesAndBatches(List<ProjectedTriangleMesh> triangles)
