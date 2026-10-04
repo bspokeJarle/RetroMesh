@@ -37,5 +37,7 @@ PixelInput VSMain(VertexInput input)
 float4 PSMain(PixelInput input) : SV_TARGET
 {
     float4 sampled = TriangleTexture.Sample(TriangleSampler, input.Uv);
+    if (input.UseTexture > 0.5f)
+        clip(sampled.a - 0.01f);
     return lerp(input.Color, sampled * input.Color, saturate(input.UseTexture));
 }

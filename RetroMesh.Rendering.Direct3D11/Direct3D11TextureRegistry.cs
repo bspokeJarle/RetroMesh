@@ -3,6 +3,12 @@ using Vortice.DXGI;
 
 namespace RetroMesh.Rendering.Direct3D11;
 
+public enum TextureSamplingMode
+{
+    Point,
+    Linear
+}
+
 public sealed class Direct3D11TextureRegistry : IDisposable
 {
     private readonly ID3D11Device device;
@@ -15,7 +21,12 @@ public sealed class Direct3D11TextureRegistry : IDisposable
         fallbackTexture = CreateTexture(1, 1, [255, 255, 255, 255]);
     }
 
-    public void RegisterBgra32(string textureId, int width, int height, ReadOnlySpan<byte> pixels)
+    public void RegisterBgra32(
+        string textureId,
+        int width,
+        int height,
+        ReadOnlySpan<byte> pixels,
+        TextureSamplingMode sampling = TextureSamplingMode.Point)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(textureId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
@@ -23,7 +34,7 @@ public sealed class Direct3D11TextureRegistry : IDisposable
         if (pixels.Length != checked(width * height * 4))
             throw new ArgumentException("BGRA32 pixel data must contain exactly width * height * 4 bytes.", nameof(pixels));
 
-        TextureResource resource = CreateTexture(width, height, pixels);
+        TextureResource resource = CreateTexture(width, height, pixels, sampling);
 
         if (textures.Remove(textureId, out TextureResource? previous))
             previous.Dispose();
@@ -42,7 +53,16 @@ public sealed class Direct3D11TextureRegistry : IDisposable
         return false;
     }
 
-    private unsafe TextureResource CreateTexture(int width, int height, ReadOnlySpan<byte> pixels)
+    internal TextureSamplingMode GetSampling(string? textureId)
+        => textureId != null && textures.TryGetValue(textureId, out TextureResource? resource)
+            ? resource.Sampling
+            : TextureSamplingMode.Point;
+
+    private unsafe TextureResource CreateTexture(
+        int width,
+        int height,
+        ReadOnlySpan<byte> pixels,
+        TextureSamplingMode sampling = TextureSamplingMode.Point)
     {
         fixed (byte* data = pixels)
         {
@@ -61,7 +81,7 @@ public sealed class Direct3D11TextureRegistry : IDisposable
             var initialData = new SubresourceData(data, (uint)(width * 4));
             ID3D11Texture2D texture = device.CreateTexture2D(description, [initialData]);
             ID3D11ShaderResourceView view = device.CreateShaderResourceView(texture);
-            return new TextureResource(texture, view);
+            return new TextureResource(texture, view, sampling);
         }
     }
 
@@ -73,9 +93,13 @@ public sealed class Direct3D11TextureRegistry : IDisposable
         fallbackTexture.Dispose();
     }
 
-    private sealed class TextureResource(ID3D11Texture2D texture, ID3D11ShaderResourceView view) : IDisposable
+    private sealed class TextureResource(
+        ID3D11Texture2D texture,
+        ID3D11ShaderResourceView view,
+        TextureSamplingMode sampling) : IDisposable
     {
         public ID3D11ShaderResourceView View { get; } = view;
+        public TextureSamplingMode Sampling { get; } = sampling;
 
         public void Dispose()
         {

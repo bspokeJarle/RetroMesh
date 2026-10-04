@@ -53,7 +53,7 @@ public class EnginePerspectiveProjectionPipelineTests
     }
 
     [TestMethod]
-    public void ConvertCrashBoxesTo2d_ProjectsAabbDebugFaces()
+    public void ConvertCrashBoxesTo2d_ProjectsActualDebugFaces()
     {
         var pipeline = CreatePipeline();
         var result = new List<ProjectedTriangleMesh>();

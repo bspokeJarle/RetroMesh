@@ -14,11 +14,19 @@ public sealed class AudioRuntimeSettings
 {
     public const int DefaultMusicFadeOutDurationMs = 180;
     public const int DefaultMusicFadeOutSteps = 6;
+    public const int DefaultOutputDesiredLatencyMs = 50;
+    public const int DefaultOutputNumberOfBuffers = 3;
     public const float DefaultSpatialPanDistance = 500f;
     public const float DefaultSpatialDepthScale = 1200f;
 
     public int MusicFadeOutDurationMs { get; set; } = DefaultMusicFadeOutDurationMs;
     public int MusicFadeOutSteps { get; set; } = DefaultMusicFadeOutSteps;
+    /// <summary>
+    /// Target WaveOut buffer latency. Interactive UI effects need a much
+    /// smaller buffer than NAudio's approximately 300 ms default.
+    /// </summary>
+    public int OutputDesiredLatencyMs { get; set; } = DefaultOutputDesiredLatencyMs;
+    public int OutputNumberOfBuffers { get; set; } = DefaultOutputNumberOfBuffers;
     public float SpatialPanDistance { get; set; } = DefaultSpatialPanDistance;
     public float SpatialDepthScale { get; set; } = DefaultSpatialDepthScale;
     public Func<IAudioVolumeProfile?> VolumeProfileProvider { get; set; } = static () => null;

@@ -74,11 +74,21 @@ namespace RetroMesh.Engine
 
                 if (includeCrashBoxDebug(obj))
                 {
+                    double crashX = renderPosition.X;
+                    double crashY = renderPosition.Y;
+                    double crashZ = renderPosition.Z;
+                    if (obj.CalculatedCrashOffset != null)
+                    {
+                        var renderedOffset = obj.ObjectOffsets;
+                        crashX += obj.CalculatedCrashOffset.x - (renderedOffset?.x ?? 0f);
+                        crashY += obj.CalculatedCrashOffset.y - (renderedOffset?.y ?? 0f);
+                        crashZ += obj.CalculatedCrashOffset.z - (renderedOffset?.z ?? 0f);
+                    }
                     projectionPipeline.ConvertCrashBoxesTo2d(
                         obj,
-                        renderPosition.X,
-                        renderPosition.Y,
-                        renderPosition.Z,
+                        crashX,
+                        crashY,
+                        crashZ,
                         screenCoordinates);
                 }
             }

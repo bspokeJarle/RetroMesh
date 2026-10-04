@@ -5,6 +5,96 @@ namespace RetroMesh.Engine.Tests;
 public class EngineMeshGeometryOperationsTests
 {
     [TestMethod]
+    public void MeshMorphAnimation_InterpolatesPositionsWithoutChangingSurfaceData()
+    {
+        var sourcePart = CreateMorphPart(0f, "source.texture");
+        var targetPart = CreateMorphPart(10f, "target.texture");
+        var destination = CreateMorphPart(0f, "source.texture");
+
+        MeshMorphAnimation.Apply(
+            destination,
+            MeshMorphTarget.Capture(sourcePart),
+            MeshMorphTarget.Capture(targetPart),
+            0.25f);
+
+        Assert.AreEqual(2.5f, destination.Triangles[0].vert1.y, 0.001f);
+        Assert.AreEqual(3.5f, destination.Triangles[0].vert2.y, 0.001f);
+        Assert.AreEqual("source.texture", destination.Triangles[0].TextureId);
+        Assert.AreEqual(new TextureCoordinate(1, 0), destination.Triangles[0].Uv2);
+    }
+
+    [TestMethod]
+    public void MeshMorphAnimation_ClampsAmountToTargetRange()
+    {
+        var sourcePart = CreateMorphPart(0f, "source.texture");
+        var targetPart = CreateMorphPart(10f, "target.texture");
+        var destination = CreateMorphPart(99f, "destination.texture");
+        var source = MeshMorphTarget.Capture(sourcePart);
+        var target = MeshMorphTarget.Capture(targetPart);
+
+        MeshMorphAnimation.Apply(destination, source, target, -1f);
+        Assert.AreEqual(0f, destination.Triangles[0].vert1.y, 0.001f);
+
+        MeshMorphAnimation.Apply(destination, source, target, 2f);
+        Assert.AreEqual(10f, destination.Triangles[0].vert1.y, 0.001f);
+        Assert.AreEqual("destination.texture", destination.Triangles[0].TextureId);
+    }
+
+    [TestMethod]
+    public void MeshMorphAnimation_RejectsDifferentTriangleTopology()
+    {
+        var source = MeshMorphTarget.Capture(CreateMorphPart(0f, "source.texture"));
+        var target = MeshMorphTarget.Capture(CreateMorphPart(10f, "target.texture"));
+        var destination = new Engine3dObjectPart();
+
+        var exception = Assert.ThrowsException<ArgumentException>(
+            () => MeshMorphAnimation.Apply(destination, source, target, 0.5f));
+
+        StringAssert.Contains(exception.Message, "same triangle topology");
+    }
+
+    [TestMethod]
+    public void MeshMorphTarget_CaptureIsIndependentOfLaterSourceChanges()
+    {
+        var sourcePart = CreateMorphPart(3f, "source.texture");
+        var captured = MeshMorphTarget.Capture(sourcePart);
+        sourcePart.Triangles[0].vert1.y = 100f;
+        var destination = CreateMorphPart(0f, "destination.texture");
+
+        MeshMorphAnimation.Apply(destination, captured, captured, 0.5f);
+
+        Assert.AreEqual(3f, destination.Triangles[0].vert1.y, 0.001f);
+    }
+
+    [TestMethod]
+    public void CreateTexturedTriangleFacing_ReversesWindingAndKeepsUvsWithVertices()
+    {
+        var v1 = new EngineVector3(0, 0, 0);
+        var v2 = new EngineVector3(1, 0, 0);
+        var v3 = new EngineVector3(0, 1, 0);
+        var uv1 = new TextureCoordinate(0, 0);
+        var uv2 = new TextureCoordinate(1, 0);
+        var uv3 = new TextureCoordinate(0, 1);
+
+        var triangle = MeshGeometryOperations.CreateTexturedTriangleFacing(
+            v1, v2, v3,
+            new EngineVector3(0, 0, -1),
+            "FFFFFF",
+            "test.texture",
+            uv1, uv2, uv3,
+            static () => new EngineTriangleMeshWithColor());
+
+        Assert.AreSame(v1, triangle.vert1);
+        Assert.AreSame(v3, triangle.vert2);
+        Assert.AreSame(v2, triangle.vert3);
+        Assert.AreEqual(uv1, triangle.Uv1);
+        Assert.AreEqual(uv3, triangle.Uv2);
+        Assert.AreEqual(uv2, triangle.Uv3);
+        Assert.AreEqual("test.texture", triangle.TextureId);
+        Assert.IsFalse(triangle.noHidden);
+    }
+
+    [TestMethod]
     public void ApplyScaleToObject_ScalesSharedVerticesOnlyOnceAndScalesCrashBoxes()
     {
         var shared = new EngineVector3(1f, 2f, 3f);
@@ -47,6 +137,26 @@ public class EngineMeshGeometryOperationsTests
         Assert.AreEqual(8f, obj.CrashBoxes[0][1].x, 0.001f);
         Assert.AreEqual(10f, obj.CrashBoxes[0][1].y, 0.001f);
         Assert.AreEqual(12f, obj.CrashBoxes[0][1].z, 0.001f);
+    }
+
+    private static Engine3dObjectPart CreateMorphPart(float yOffset, string textureId)
+    {
+        return new Engine3dObjectPart
+        {
+            Triangles =
+            [
+                new EngineTriangleMeshWithColor
+                {
+                    vert1 = new EngineVector3(0, yOffset, 0),
+                    vert2 = new EngineVector3(1, yOffset + 1, 0),
+                    vert3 = new EngineVector3(0, yOffset + 2, 1),
+                    TextureId = textureId,
+                    Uv1 = new TextureCoordinate(0, 0),
+                    Uv2 = new TextureCoordinate(1, 0),
+                    Uv3 = new TextureCoordinate(0, 1)
+                }
+            ]
+        };
     }
 
     [TestMethod]

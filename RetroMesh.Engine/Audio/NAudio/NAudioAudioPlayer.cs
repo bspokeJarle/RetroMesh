@@ -42,14 +42,27 @@ public sealed class NAudioAudioPlayer : IAudioPlayer, IDisposable
         {
             ReadFully = true
         };
+        _mixer.MixerInputEnded += OnMixerInputEnded;
 
-        _outputDevice = new WaveOutEvent();
+        _outputDevice = new WaveOutEvent
+        {
+            DesiredLatency = Math.Clamp(
+                _runtimeSettings.OutputDesiredLatencyMs,
+                20,
+                500),
+            NumberOfBuffers = Math.Clamp(
+                _runtimeSettings.OutputNumberOfBuffers,
+                2,
+                8)
+        };
         _outputDevice.Init(_mixer);
         _outputDevice.Play();
     }
 
     public void Dispose()
     {
+        StopAll();
+        _mixer.MixerInputEnded -= OnMixerInputEnded;
         _outputDevice?.Stop();
         _outputDevice?.Dispose();
     }
@@ -129,7 +142,8 @@ public sealed class NAudioAudioPlayer : IAudioPlayer, IDisposable
             baseVolume,
             speed,
             options,
-            _runtimeSettings);
+            _runtimeSettings,
+            fileReader);
 
         _instances[instance.Id] = instance;
         _mixer.AddMixerInput(pipeline);
@@ -340,5 +354,22 @@ public sealed class NAudioAudioPlayer : IAudioPlayer, IDisposable
         }
 
         _mixer.RemoveMixerInput(instance.Pipeline);
+        instance.DisposeResources();
+    }
+
+    private void OnMixerInputEnded(object? sender, SampleProviderEventArgs e)
+    {
+        foreach (var pair in _instances)
+        {
+            NAudioAudioInstance instance = pair.Value;
+            if (!ReferenceEquals(instance.Pipeline, e.SampleProvider))
+                continue;
+            if (_instances.TryRemove(pair.Key, out _))
+            {
+                instance.MarkFinished();
+                instance.DisposeResources();
+            }
+            return;
+        }
     }
 }

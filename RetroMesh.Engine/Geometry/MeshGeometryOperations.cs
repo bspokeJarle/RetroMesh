@@ -492,6 +492,74 @@ namespace RetroMesh.Engine
             return CreateTriangle(v1, v2, v3, color, triangleFactory, noHidden);
         }
 
+        public static TTriangle CreateTexturedTriangleFacing<TTriangle>(
+            IVector3 v1,
+            IVector3 v2,
+            IVector3 v3,
+            IVector3 desiredNormal,
+            string color,
+            string? textureId,
+            TextureCoordinate uv1,
+            TextureCoordinate uv2,
+            TextureCoordinate uv3,
+            Func<TTriangle> triangleFactory,
+            bool noHidden = false)
+            where TTriangle : ITriangleMeshWithColorAndTexture
+        {
+            var calculatedNormal = Cross(Subtract(v2, v1), Subtract(v3, v1));
+            if (Dot(calculatedNormal, desiredNormal) < 0f)
+            {
+                (v2, v3) = (v3, v2);
+                (uv2, uv3) = (uv3, uv2);
+            }
+
+            var triangle = CreateTriangle(v1, v2, v3, color, triangleFactory, noHidden);
+            triangle.TextureId = textureId;
+            triangle.Uv1 = uv1;
+            triangle.Uv2 = uv2;
+            triangle.Uv3 = uv3;
+            return triangle;
+        }
+
+        public static void AddTexturedBox<TTriangle>(
+            IList<ITriangleMeshWithColorAndTexture> triangles,
+            IVector3 minimum,
+            IVector3 maximum,
+            string textureId,
+            Func<TTriangle> triangleFactory,
+            string color = "FFFFFF")
+            where TTriangle : ITriangleMeshWithColorAndTexture
+        {
+            var center = new EngineVector3(
+                (minimum.x + maximum.x) * 0.5f,
+                (minimum.y + maximum.y) * 0.5f,
+                (minimum.z + maximum.z) * 0.5f);
+
+            AddFace(new EngineVector3(minimum.x, minimum.y, minimum.z), new EngineVector3(maximum.x, minimum.y, minimum.z), new EngineVector3(maximum.x, minimum.y, maximum.z), new EngineVector3(minimum.x, minimum.y, maximum.z));
+            AddFace(new EngineVector3(minimum.x, maximum.y, maximum.z), new EngineVector3(maximum.x, maximum.y, maximum.z), new EngineVector3(maximum.x, maximum.y, minimum.z), new EngineVector3(minimum.x, maximum.y, minimum.z));
+            AddFace(new EngineVector3(minimum.x, minimum.y, maximum.z), new EngineVector3(maximum.x, minimum.y, maximum.z), new EngineVector3(maximum.x, maximum.y, maximum.z), new EngineVector3(minimum.x, maximum.y, maximum.z));
+            AddFace(new EngineVector3(maximum.x, minimum.y, minimum.z), new EngineVector3(minimum.x, minimum.y, minimum.z), new EngineVector3(minimum.x, maximum.y, minimum.z), new EngineVector3(maximum.x, maximum.y, minimum.z));
+            AddFace(new EngineVector3(minimum.x, minimum.y, minimum.z), new EngineVector3(minimum.x, minimum.y, maximum.z), new EngineVector3(minimum.x, maximum.y, maximum.z), new EngineVector3(minimum.x, maximum.y, minimum.z));
+            AddFace(new EngineVector3(maximum.x, minimum.y, maximum.z), new EngineVector3(maximum.x, minimum.y, minimum.z), new EngineVector3(maximum.x, maximum.y, minimum.z), new EngineVector3(maximum.x, maximum.y, maximum.z));
+
+            void AddFace(IVector3 v1, IVector3 v2, IVector3 v3, IVector3 v4)
+            {
+                AddTextured(v1, v2, v3, new TextureCoordinate(0, 0), new TextureCoordinate(1, 0), new TextureCoordinate(1, 1));
+                AddTextured(v1, v3, v4, new TextureCoordinate(0, 0), new TextureCoordinate(1, 1), new TextureCoordinate(0, 1));
+            }
+
+            void AddTextured(IVector3 v1, IVector3 v2, IVector3 v3, TextureCoordinate uv1, TextureCoordinate uv2, TextureCoordinate uv3)
+            {
+                var midpoint = new EngineVector3(
+                    (v1.x + v2.x + v3.x) / 3f,
+                    (v1.y + v2.y + v3.y) / 3f,
+                    (v1.z + v2.z + v3.z) / 3f);
+                triangles.Add(CreateTexturedTriangleFacing(
+                    v1, v2, v3, Subtract(midpoint, center), color, textureId,
+                    uv1, uv2, uv3, triangleFactory));
+            }
+        }
+
         public static EngineVector3 Subtract(IVector3 a, IVector3 b)
             => new(a.x - b.x, a.y - b.y, a.z - b.z);
 
