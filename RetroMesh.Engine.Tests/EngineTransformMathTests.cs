@@ -133,6 +133,38 @@ public class EngineTransformMathTests
     }
 
     [TestMethod]
+    public void ObjectFrameTransformer_RotatesAuthoredLightingNormalWithGeometry()
+    {
+        var triangle = new EngineTriangleMeshWithColor
+        {
+            vert1 = new EngineVector3(0, 0, 0),
+            vert2 = new EngineVector3(1, 0, 0),
+            vert3 = new EngineVector3(0, 1, 0),
+            LightingNormal = new EngineVector3(0, 0, 1)
+        };
+        var obj = new Engine3dObject
+        {
+            ObjectId = 1,
+            ObjectName = "AuthoredNormal",
+            Rotation = new EngineVector3(0, 90, 0),
+            ObjectParts =
+            [
+                new Engine3dObjectPart
+                {
+                    Triangles = [triangle]
+                }
+            ]
+        };
+
+        new ObjectFrameTransformer().RotateObjectGeometry(obj);
+
+        Assert.AreEqual(1f, triangle.LightingNormal!.x, 0.001f);
+        Assert.AreEqual(0f, triangle.LightingNormal.y, 0.001f);
+        Assert.AreEqual(0f, triangle.LightingNormal.z, 0.001f);
+        Assert.AreEqual(1f, triangle.normal1.x, 0.001f);
+    }
+
+    [TestMethod]
     public void SurfaceGeometryCache_UpdateIndexesLandBasedTriangles()
     {
         var first = new EngineTriangleMeshWithColor
@@ -197,5 +229,8 @@ public class EngineTransformMathTests
         public TextureCoordinate Uv1 { get; set; }
         public TextureCoordinate Uv2 { get; set; }
         public TextureCoordinate Uv3 { get; set; }
+        public bool IsLit { get; set; }
+        public TriangleMaterialMode MaterialMode { get; set; }
+        public IVector3? LightingNormal { get; set; }
     }
 }
