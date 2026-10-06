@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 
 namespace RetroMesh.Engine
 {
@@ -72,6 +73,8 @@ namespace RetroMesh.Engine
         {
             var parts = obj.ObjectParts;
             float objectOffsetsZ = obj.ObjectOffsets?.z ?? 0f;
+            float objectOffsetsX = obj.ObjectOffsets?.x ?? 0f;
+            float objectOffsetsY = obj.ObjectOffsets?.y ?? 0f;
             string? objectName = obj.ObjectName;
             float zSortBias = obj.ZSortBias;
 
@@ -127,11 +130,34 @@ namespace RetroMesh.Engine
                     projected.Rhw1 = rhw1;
                     projected.Rhw2 = rhw2;
                     projected.Rhw3 = rhw3;
+                    projected.IsLit = triangle.IsLit;
+                    projected.ViewPosition1 = ToViewPosition(v1, objectOffsetsX, objectOffsetsY, objectOffsetsZ);
+                    projected.ViewPosition2 = ToViewPosition(v2, objectOffsetsX, objectOffsetsY, objectOffsetsZ);
+                    projected.ViewPosition3 = ToViewPosition(v3, objectOffsetsX, objectOffsetsY, objectOffsetsZ);
+                    Vector3 viewNormal = ToNormal(normal);
+                    projected.ViewNormal1 = viewNormal;
+                    projected.ViewNormal2 = viewNormal;
+                    projected.ViewNormal3 = viewNormal;
                     projected.PartName = part.PartName ?? string.Empty;
                     projected.UseEffectRenderingPipeline = RenderPipelineMarkers.ShouldUseEffectRenderingPipeline(objectName, part.PartName);
                     result.Add(projected);
                 }
             }
+        }
+
+        private static Vector3 ToViewPosition(
+            IVector3 vertex,
+            float objectX,
+            float objectY,
+            float objectZ)
+            => new(vertex.x + objectX, vertex.y + objectY, vertex.z + objectZ);
+
+        private static Vector3 ToNormal(IVector3 normal)
+        {
+            var value = new Vector3(normal.x, normal.y, normal.z);
+            return value.LengthSquared() > 0.000001f
+                ? Vector3.Normalize(value)
+                : Vector3.UnitZ;
         }
 
         public void ConvertCrashBoxesTo2d(

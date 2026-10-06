@@ -39,6 +39,8 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     private readonly ID3D11RasterizerState rasterizerState;
     private readonly ID3D11BlendState blendState;
     private readonly ID3D11DepthStencilState depthStencilState;
+    private readonly ID3D11Buffer lightingBuffer;
+    private readonly List<RenderLight> lights = new(8);
     private ID3D11Texture2D? backBuffer;
     private ID3D11RenderTargetView? renderTarget;
     private ID3D11Texture2D? depthBuffer;
@@ -103,6 +105,9 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             new InputElementDescription("TEXCOORD", 0, Format.R32G32_Float, 24, 0),
             new InputElementDescription("TEXCOORD", 1, Format.R32_Float, 32, 0),
             new InputElementDescription("TEXCOORD", 2, Format.R32_Float, 36, 0)
+            ,new InputElementDescription("TEXCOORD", 3, Format.R32G32B32_Float, 40, 0)
+            ,new InputElementDescription("TEXCOORD", 4, Format.R32G32B32_Float, 52, 0)
+            ,new InputElementDescription("TEXCOORD", 5, Format.R32_Float, 64, 0)
         ], vertexBytecode.Span);
 
         pointSampler = device.CreateSamplerState(new SamplerDescription
@@ -142,6 +147,20 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             DepthFunc = ComparisonFunction.LessEqual,
             StencilEnable = false
         });
+        int lightingBufferSize = Marshal.SizeOf<LightingConstants>();
+        if (lightingBufferSize <= 0 || lightingBufferSize % 16 != 0)
+            throw new InvalidOperationException(
+                $"Lighting constant buffer size must be a positive multiple of 16, got {lightingBufferSize}.");
+        device.CreateBuffer(new BufferDescription
+        {
+            ByteWidth = (uint)lightingBufferSize,
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.ConstantBuffer,
+            CPUAccessFlags = CpuAccessFlags.None
+        }, null, out lightingBuffer).CheckError();
+        if (lightingBuffer == null || lightingBuffer.NativePointer == 0)
+            throw new InvalidOperationException(
+                $"Direct3D returned no native lighting buffer for {lightingBufferSize} bytes.");
         Textures = new Direct3D11TextureRegistry(device);
         CreateBackBuffer();
     }
@@ -153,6 +172,13 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     public Color4 ClearColor { get; set; } = new(0.02f, 0.03f, 0.045f, 1f);
 
     public int GetRenderingTriangleCount() => renderingTriangleCount;
+
+    public void SetLights(IReadOnlyList<RenderLight> values)
+    {
+        lights.Clear();
+        for (int index = 0; index < Math.Min(8, values.Count); index++)
+            lights.Add(values[index]);
+    }
 
     public void Resize(int width, int height)
     {
@@ -192,6 +218,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         BuildVerticesAndBatches(projectedTriangles);
         EnsureVertexBuffer(vertices.Count);
         UploadVertices();
+        UploadLights();
 
         context.OMSetRenderTargets(renderTarget!, depthStencilView);
         context.OMSetBlendState(blendState);
@@ -205,6 +232,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         context.IASetVertexBuffer(0, vertexBuffer!, (uint)Marshal.SizeOf<GpuVertex>());
         context.VSSetShader(vertexShader);
         context.PSSetShader(pixelShader);
+        context.PSSetConstantBuffer(0, lightingBuffer);
 
         foreach (DrawBatch batch in batches)
         {
@@ -265,32 +293,52 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
 
             Vector4 color = ParseAndShadeColor(triangle);
             float useTexture = resolvedTexture == null ? 0f : 1f;
-            vertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture));
-            vertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture));
-            vertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture));
+            float isLit = triangle.IsLit ? 1f : 0f;
+            vertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture, triangle.ViewPosition1, triangle.ViewNormal1, isLit));
+            vertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture, triangle.ViewPosition2, triangle.ViewNormal2, isLit));
+            vertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture, triangle.ViewPosition3, triangle.ViewNormal3, isLit));
         }
 
         if (vertices.Count > batchStart)
             batches.Add(new DrawBatch(activeTexture, batchStart, vertices.Count - batchStart));
     }
 
-    private GpuVertex CreateVertex(int x, int y, TextureCoordinate uv, float rhw, Vector4 color, float useTexture)
+    private GpuVertex CreateVertex(int x, int y, TextureCoordinate uv, float rhw, Vector4 color, float useTexture, Vector3 viewPosition = default, Vector3 viewNormal = default, float isLit = 0f)
     {
         float ndcX = (x / (float)projectionWidth) * 2f - 1f;
         float ndcY = 1f - (y / (float)projectionHeight) * 2f;
-        return new GpuVertex(ndcX, ndcY, color, uv.U, uv.V, rhw > 0f ? rhw : 1f, useTexture);
+        return new GpuVertex(ndcX, ndcY, color, uv.U, uv.V, rhw > 0f ? rhw : 1f, useTexture, viewPosition, viewNormal, isLit);
     }
 
     private static Vector4 ParseAndShadeColor(ProjectedTriangleMesh triangle)
     {
-        string shaded = RenderColorShading.GetShadeOfColorFromNormal(
-            RenderShadeMath.GetTriangleShadeKey(triangle.CalculatedZ, triangle.TriangleAngle, -1200f, 1800f),
-            triangle.Color);
+        string shaded = triangle.IsLit
+            ? triangle.Color
+            : RenderColorShading.GetShadeOfColorFromNormal(
+                RenderShadeMath.GetTriangleShadeKey(triangle.CalculatedZ, triangle.TriangleAngle, -1200f, 1800f),
+                triangle.Color);
         string hex = shaded.Trim().TrimStart('#');
         if (hex.Length != 6 || !uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgb))
             return new Vector4(0f, 1f, 1f, 1f);
         return new Vector4(((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f, (rgb & 255) / 255f, 1f);
     }
+
+    private void UploadLights()
+    {
+        LightingConstants constants = default;
+        constants.Header = new Vector4(lights.Count, 0, 0, 0);
+        for (int index = 0; index < lights.Count; index++)
+            constants.Set(index, ToGpuLight(lights[index]));
+
+        context.UpdateSubresource(in constants, lightingBuffer, 0, 0, 0, null);
+    }
+
+    private static GpuLight ToGpuLight(RenderLight light)
+        => new(
+            new Vector4(light.ViewPosition, (float)light.Type),
+            new Vector4(light.ViewDirection, light.Range),
+            new Vector4(light.Color, light.Intensity),
+            new Vector4(light.InnerConeCosine, light.OuterConeCosine, 0, 0));
 
     private void EnsureVertexBuffer(int requiredVertices)
     {
@@ -348,6 +396,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         context.ClearState();
         Textures.Dispose();
         vertexBuffer?.Dispose();
+        lightingBuffer.Dispose();
         depthStencilState.Dispose();
         blendState.Dispose();
         rasterizerState.Dispose();
@@ -374,7 +423,46 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         float U,
         float V,
         float Rhw,
-        float UseTexture);
+        float UseTexture,
+        Vector3 ViewPosition,
+        Vector3 ViewNormal,
+        float IsLit);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct GpuLight(
+        Vector4 PositionAndType,
+        Vector4 DirectionAndRange,
+        Vector4 ColorAndIntensity,
+        Vector4 ConeCosines);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LightingConstants
+    {
+        public Vector4 Header;
+        public GpuLight Light0;
+        public GpuLight Light1;
+        public GpuLight Light2;
+        public GpuLight Light3;
+        public GpuLight Light4;
+        public GpuLight Light5;
+        public GpuLight Light6;
+        public GpuLight Light7;
+
+        public void Set(int index, GpuLight value)
+        {
+            switch (index)
+            {
+                case 0: Light0 = value; break;
+                case 1: Light1 = value; break;
+                case 2: Light2 = value; break;
+                case 3: Light3 = value; break;
+                case 4: Light4 = value; break;
+                case 5: Light5 = value; break;
+                case 6: Light6 = value; break;
+                case 7: Light7 = value; break;
+            }
+        }
+    }
 
     private readonly record struct DrawBatch(string? TextureId, int StartVertex, int VertexCount);
 }

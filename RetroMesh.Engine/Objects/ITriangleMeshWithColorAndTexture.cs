@@ -7,5 +7,7 @@ namespace RetroMesh.Engine
         TextureCoordinate Uv1 { get; set; }
         TextureCoordinate Uv2 { get; set; }
         TextureCoordinate Uv3 { get; set; }
+        // Opt-in preserves the established RetroMesh/Omega Strain shading path.
+        bool IsLit { get => false; set { } }
     }
 }

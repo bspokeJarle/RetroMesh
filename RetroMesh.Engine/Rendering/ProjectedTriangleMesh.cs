@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace RetroMesh.Engine
 {
     public struct ProjectedTriangleMesh : IProjectedTriangle
@@ -21,5 +23,12 @@ namespace RetroMesh.Engine
         public float Rhw1 { get; set; }
         public float Rhw2 { get; set; }
         public float Rhw3 { get; set; }
+        public bool IsLit { get; set; }
+        public Vector3 ViewPosition1 { get; set; }
+        public Vector3 ViewPosition2 { get; set; }
+        public Vector3 ViewPosition3 { get; set; }
+        public Vector3 ViewNormal1 { get; set; }
+        public Vector3 ViewNormal2 { get; set; }
+        public Vector3 ViewNormal3 { get; set; }
     }
 }

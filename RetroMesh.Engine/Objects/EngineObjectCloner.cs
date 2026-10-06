@@ -130,6 +130,7 @@ namespace RetroMesh.Engine
             triangleCopy.Uv1 = triangle.Uv1;
             triangleCopy.Uv2 = triangle.Uv2;
             triangleCopy.Uv3 = triangle.Uv3;
+            triangleCopy.IsLit = triangle.IsLit;
             triangleCopy.noHidden = triangle.noHidden;
 
             var mesh = triangle as EngineTriangleMesh;
