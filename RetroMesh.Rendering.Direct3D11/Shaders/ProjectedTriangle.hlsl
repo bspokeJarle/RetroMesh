@@ -24,7 +24,7 @@ struct VertexInput
     float UseTexture : TEXCOORD2;
     float3 ViewPosition : TEXCOORD3;
     float3 ViewNormal : TEXCOORD4;
-    float IsLit : TEXCOORD5;
+    float MaterialMode : TEXCOORD5;
 };
 
 struct PixelInput
@@ -35,7 +35,7 @@ struct PixelInput
     float UseTexture : TEXCOORD1;
     float3 ViewPosition : TEXCOORD2;
     float3 ViewNormal : TEXCOORD3;
-    float IsLit : TEXCOORD4;
+    nointerpolation float MaterialMode : TEXCOORD4;
 };
 
 PixelInput VSMain(VertexInput input)
@@ -53,14 +53,14 @@ PixelInput VSMain(VertexInput input)
     output.UseTexture = input.UseTexture;
     output.ViewPosition = input.ViewPosition;
     output.ViewNormal = input.ViewNormal;
-    output.IsLit = input.IsLit;
+    output.MaterialMode = input.MaterialMode;
     return output;
 }
 
 float3 CalculateLighting(float3 viewPosition, float3 viewNormal)
 {
     float3 normal = normalize(viewNormal);
-    float3 result = float3(0.04f, 0.04f, 0.04f);
+    float3 result = float3(0.0f, 0.0f, 0.0f);
     int count = min((int)LightingHeader.x, 8);
     [loop]
     for (int index = 0; index < count; index++)
@@ -113,7 +113,9 @@ float4 PSMain(PixelInput input) : SV_TARGET
     if (input.UseTexture > 0.5f)
         clip(sampled.a - 0.01f);
     float4 baseColor = lerp(input.Color, sampled * input.Color, saturate(input.UseTexture));
-    if (input.IsLit > 0.5f)
+    if (input.MaterialMode > 0.5f && input.MaterialMode < 1.5f)
         baseColor.rgb *= CalculateLighting(input.ViewPosition, input.ViewNormal);
+    else if (input.MaterialMode > 2.5f)
+        baseColor.rgb = saturate(baseColor.rgb * 1.15f);
     return baseColor;
 }

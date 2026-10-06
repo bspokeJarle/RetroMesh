@@ -131,10 +131,14 @@ namespace RetroMesh.Engine
                     projected.Rhw2 = rhw2;
                     projected.Rhw3 = rhw3;
                     projected.IsLit = triangle.IsLit;
+                    projected.MaterialMode = triangle.MaterialMode == TriangleMaterialMode.Legacy
+                        && triangle.IsLit
+                            ? TriangleMaterialMode.Lit
+                            : triangle.MaterialMode;
                     projected.ViewPosition1 = ToViewPosition(v1, objectOffsetsX, objectOffsetsY, objectOffsetsZ);
                     projected.ViewPosition2 = ToViewPosition(v2, objectOffsetsX, objectOffsetsY, objectOffsetsZ);
                     projected.ViewPosition3 = ToViewPosition(v3, objectOffsetsX, objectOffsetsY, objectOffsetsZ);
-                    Vector3 viewNormal = ToNormal(normal);
+                    Vector3 viewNormal = ToNormal(triangle.LightingNormal ?? normal);
                     projected.ViewNormal1 = viewNormal;
                     projected.ViewNormal2 = viewNormal;
                     projected.ViewNormal3 = viewNormal;

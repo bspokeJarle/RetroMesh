@@ -9,5 +9,7 @@ namespace RetroMesh.Engine
         TextureCoordinate Uv3 { get; set; }
         // Opt-in preserves the established RetroMesh/Omega Strain shading path.
         bool IsLit { get => false; set { } }
+        TriangleMaterialMode MaterialMode { get => TriangleMaterialMode.Legacy; set { } }
+        IVector3? LightingNormal { get => null; set { } }
     }
 }

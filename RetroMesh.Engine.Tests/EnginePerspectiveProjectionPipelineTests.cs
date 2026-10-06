@@ -53,6 +53,23 @@ public class EnginePerspectiveProjectionPipelineTests
 
         Assert.AreEqual(1, result.Count);
         Assert.IsTrue(result[0].IsLit);
+        Assert.AreEqual(TriangleMaterialMode.Lit, result[0].MaterialMode);
+    }
+
+    [TestMethod]
+    public void ConvertObjectTo2d_PropagatesExplicitEmissiveMaterial()
+    {
+        var pipeline = CreatePipeline();
+        var result = new List<ProjectedTriangleMesh>();
+        Engine3dObject obj = CreateRenderableObject();
+        var triangle = (EngineTriangleMeshWithColor)obj.ObjectParts[0].Triangles[0];
+        triangle.MaterialMode = TriangleMaterialMode.Emissive;
+        triangle.LightingNormal = new EngineVector3(0, 1, 0);
+
+        pipeline.ConvertObjectTo2d(obj, 500, 400, 0, result);
+
+        Assert.AreEqual(TriangleMaterialMode.Emissive, result.Single().MaterialMode);
+        Assert.AreEqual(System.Numerics.Vector3.UnitY, result.Single().ViewNormal1);
     }
 
     [TestMethod]
@@ -212,5 +229,7 @@ public class EnginePerspectiveProjectionPipelineTests
         public TextureCoordinate Uv2 { get; set; }
         public TextureCoordinate Uv3 { get; set; }
         public bool IsLit { get; set; }
+        public TriangleMaterialMode MaterialMode { get; set; }
+        public IVector3? LightingNormal { get; set; }
     }
 }

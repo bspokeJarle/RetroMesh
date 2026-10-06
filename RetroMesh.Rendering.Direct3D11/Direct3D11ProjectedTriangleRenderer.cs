@@ -293,35 +293,40 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
 
             Vector4 color = ParseAndShadeColor(triangle);
             float useTexture = resolvedTexture == null ? 0f : 1f;
-            float isLit = triangle.IsLit ? 1f : 0f;
-            vertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture, triangle.ViewPosition1, triangle.ViewNormal1, isLit));
-            vertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture, triangle.ViewPosition2, triangle.ViewNormal2, isLit));
-            vertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture, triangle.ViewPosition3, triangle.ViewNormal3, isLit));
+            float materialMode = (float)ResolveMaterialMode(triangle);
+            vertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture, triangle.ViewPosition1, triangle.ViewNormal1, materialMode));
+            vertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture, triangle.ViewPosition2, triangle.ViewNormal2, materialMode));
+            vertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture, triangle.ViewPosition3, triangle.ViewNormal3, materialMode));
         }
 
         if (vertices.Count > batchStart)
             batches.Add(new DrawBatch(activeTexture, batchStart, vertices.Count - batchStart));
     }
 
-    private GpuVertex CreateVertex(int x, int y, TextureCoordinate uv, float rhw, Vector4 color, float useTexture, Vector3 viewPosition = default, Vector3 viewNormal = default, float isLit = 0f)
+    private GpuVertex CreateVertex(int x, int y, TextureCoordinate uv, float rhw, Vector4 color, float useTexture, Vector3 viewPosition = default, Vector3 viewNormal = default, float materialMode = 0f)
     {
         float ndcX = (x / (float)projectionWidth) * 2f - 1f;
         float ndcY = 1f - (y / (float)projectionHeight) * 2f;
-        return new GpuVertex(ndcX, ndcY, color, uv.U, uv.V, rhw > 0f ? rhw : 1f, useTexture, viewPosition, viewNormal, isLit);
+        return new GpuVertex(ndcX, ndcY, color, uv.U, uv.V, rhw > 0f ? rhw : 1f, useTexture, viewPosition, viewNormal, materialMode);
     }
 
     private static Vector4 ParseAndShadeColor(ProjectedTriangleMesh triangle)
     {
-        string shaded = triangle.IsLit
-            ? triangle.Color
-            : RenderColorShading.GetShadeOfColorFromNormal(
+        string shaded = ResolveMaterialMode(triangle) == TriangleMaterialMode.Legacy
+            ? RenderColorShading.GetShadeOfColorFromNormal(
                 RenderShadeMath.GetTriangleShadeKey(triangle.CalculatedZ, triangle.TriangleAngle, -1200f, 1800f),
-                triangle.Color);
+                triangle.Color)
+            : triangle.Color;
         string hex = shaded.Trim().TrimStart('#');
         if (hex.Length != 6 || !uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgb))
             return new Vector4(0f, 1f, 1f, 1f);
         return new Vector4(((rgb >> 16) & 255) / 255f, ((rgb >> 8) & 255) / 255f, (rgb & 255) / 255f, 1f);
     }
+
+    private static TriangleMaterialMode ResolveMaterialMode(ProjectedTriangleMesh triangle)
+        => triangle.MaterialMode == TriangleMaterialMode.Legacy && triangle.IsLit
+            ? TriangleMaterialMode.Lit
+            : triangle.MaterialMode;
 
     private void UploadLights()
     {
@@ -426,7 +431,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         float UseTexture,
         Vector3 ViewPosition,
         Vector3 ViewNormal,
-        float IsLit);
+        float MaterialMode);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct GpuLight(
