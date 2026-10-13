@@ -57,6 +57,25 @@ public class EnginePerspectiveProjectionPipelineTests
     }
 
     [TestMethod]
+    public void ConvertObjectTo2d_UsesProjectionDepthConventionForLightingPosition()
+    {
+        var pipeline = CreatePipeline();
+        var result = new List<ProjectedTriangleMesh>();
+        Engine3dObject obj = CreateRenderableObject(isLit: true);
+        obj.ObjectOffsets = new EngineVector3(0, 0, 200);
+        obj.ObjectParts[0].Triangles[0].vert1.z = 30f;
+
+        pipeline.ConvertObjectTo2d(
+            obj,
+            objPosX: 500,
+            objPosY: 400,
+            objPosZ: 200,
+            result);
+
+        Assert.AreEqual(170f, result.Single().ViewPosition1.Z, 0.001f);
+    }
+
+    [TestMethod]
     public void ConvertObjectTo2d_PropagatesExplicitEmissiveMaterial()
     {
         var pipeline = CreatePipeline();

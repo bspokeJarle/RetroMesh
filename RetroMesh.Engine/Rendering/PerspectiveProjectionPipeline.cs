@@ -154,7 +154,11 @@ namespace RetroMesh.Engine
             float objectX,
             float objectY,
             float objectZ)
-            => new(vertex.x + objectX, vertex.y + objectY, vertex.z + objectZ);
+            // Projection defines local +Z as movement toward the camera:
+            // denominator = -localZ + objectZ + perspective. Lighting must use
+            // the same view-space convention or illuminated geometry is placed
+            // behind its object anchor as it approaches the camera.
+            => new(vertex.x + objectX, vertex.y + objectY, objectZ - vertex.z);
 
         private static Vector3 ToNormal(IVector3 normal)
         {
