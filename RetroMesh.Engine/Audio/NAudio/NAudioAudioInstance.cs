@@ -23,6 +23,8 @@ internal sealed class NAudioAudioInstance : IAudioInstance
     private readonly SoundDefinition _definition;
     private readonly bool _use3dSpatialization;
     private readonly AudioRuntimeSettings _runtimeSettings;
+    private readonly IDisposable _sourceDisposable;
+    private bool resourcesDisposed;
 
     private float _baseVolume;
     private float _currentSpeed;
@@ -52,7 +54,8 @@ internal sealed class NAudioAudioInstance : IAudioInstance
         float initialVolume,
         float initialSpeed,
         AudioPlayOptions? options,
-        AudioRuntimeSettings runtimeSettings)
+        AudioRuntimeSettings runtimeSettings,
+        IDisposable sourceDisposable)
     {
         _owner = owner;
         _definition = definition;
@@ -62,6 +65,7 @@ internal sealed class NAudioAudioInstance : IAudioInstance
         _loopProvider = loopProvider;
         _use3dSpatialization = definition.Settings.Is3D;
         _runtimeSettings = runtimeSettings;
+        _sourceDisposable = sourceDisposable;
         _baseVolume = SanitizeVolume(initialVolume);
         _currentSpeed = initialSpeed;
         _worldPosition = SanitizeWorldPosition(options?.WorldPosition ?? Vector3.Zero);
@@ -156,5 +160,13 @@ internal sealed class NAudioAudioInstance : IAudioInstance
     {
         if (Logger.ShouldLog(enableLogging)) Logger.Log(@"Audio: Marking instance as finished.");
         _isPlaying = false;
+    }
+
+    internal void DisposeResources()
+    {
+        if (resourcesDisposed)
+            return;
+        resourcesDisposed = true;
+        _sourceDisposable.Dispose();
     }
 }

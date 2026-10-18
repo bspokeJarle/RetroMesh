@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 
 namespace RetroMesh.Engine
 {
@@ -72,6 +73,8 @@ namespace RetroMesh.Engine
         {
             var parts = obj.ObjectParts;
             float objectOffsetsZ = obj.ObjectOffsets?.z ?? 0f;
+            float objectOffsetsX = obj.ObjectOffsets?.x ?? 0f;
+            float objectOffsetsY = obj.ObjectOffsets?.y ?? 0f;
             string? objectName = obj.ObjectName;
             float zSortBias = obj.ZSortBias;
 
@@ -127,11 +130,42 @@ namespace RetroMesh.Engine
                     projected.Rhw1 = rhw1;
                     projected.Rhw2 = rhw2;
                     projected.Rhw3 = rhw3;
+                    projected.IsLit = triangle.IsLit;
+                    projected.MaterialMode = triangle.MaterialMode == TriangleMaterialMode.Legacy
+                        && triangle.IsLit
+                            ? TriangleMaterialMode.Lit
+                            : triangle.MaterialMode;
+                    projected.ViewPosition1 = ToViewPosition(v1, objectOffsetsX, objectOffsetsY, objectOffsetsZ);
+                    projected.ViewPosition2 = ToViewPosition(v2, objectOffsetsX, objectOffsetsY, objectOffsetsZ);
+                    projected.ViewPosition3 = ToViewPosition(v3, objectOffsetsX, objectOffsetsY, objectOffsetsZ);
+                    Vector3 viewNormal = ToNormal(triangle.LightingNormal ?? normal);
+                    projected.ViewNormal1 = viewNormal;
+                    projected.ViewNormal2 = viewNormal;
+                    projected.ViewNormal3 = viewNormal;
                     projected.PartName = part.PartName ?? string.Empty;
                     projected.UseEffectRenderingPipeline = RenderPipelineMarkers.ShouldUseEffectRenderingPipeline(objectName, part.PartName);
                     result.Add(projected);
                 }
             }
+        }
+
+        private static Vector3 ToViewPosition(
+            IVector3 vertex,
+            float objectX,
+            float objectY,
+            float objectZ)
+            // Projection defines local +Z as movement toward the camera:
+            // denominator = -localZ + objectZ + perspective. Lighting must use
+            // the same view-space convention or illuminated geometry is placed
+            // behind its object anchor as it approaches the camera.
+            => new(vertex.x + objectX, vertex.y + objectY, objectZ - vertex.z);
+
+        private static Vector3 ToNormal(IVector3 normal)
+        {
+            var value = new Vector3(normal.x, normal.y, normal.z);
+            return value.LengthSquared() > 0.000001f
+                ? Vector3.Normalize(value)
+                : Vector3.UnitZ;
         }
 
         public void ConvertCrashBoxesTo2d(
@@ -150,15 +184,17 @@ namespace RetroMesh.Engine
                 if (crashBox.Count != 8)
                     continue;
 
-                var corners = MeshGeometryOperations.GenerateAabbCrashBoxFromRotated(
-                    crashBox,
-                    static (x, y, z) => new EngineVector3(x, y, z));
-
                 foreach (var (i1, i2, i3) in CrashBoxFaceTriangles)
                 {
-                    var p1 = ProjectScreenVertex(corners[i1], objPosX, objPosY, objPosZ);
-                    var p2 = ProjectScreenVertex(corners[i2], objPosX, objPosY, objPosZ);
-                    var p3 = ProjectScreenVertex(corners[i3], objPosX, objPosY, objPosZ);
+                    var v1 = crashBox[i1];
+                    var v2 = crashBox[i2];
+                    var v3 = crashBox[i3];
+                    var (p1, rhw1) = ProjectVertex(v1, objPosX, objPosY, objPosZ);
+                    var (p2, rhw2) = ProjectVertex(v2, objPosX, objPosY, objPosZ);
+                    var (p3, rhw3) = ProjectVertex(v3, objPosX, objPosY, objPosZ);
+
+                    if (double.IsNaN(p1.x) || double.IsNaN(p2.x) || double.IsNaN(p3.x))
+                        continue;
 
                     if (!ProjectionMath.TryClampTriangleToViewport(
                             ref p1,
@@ -179,6 +215,10 @@ namespace RetroMesh.Engine
                     projected.Y3 = (int)p3.y;
                     projected.Color = "FF00FF";
                     projected.Normal = 1;
+                    projected.CalculatedZ = (v1.z + v2.z + v3.z) / 3f;
+                    projected.Rhw1 = rhw1;
+                    projected.Rhw2 = rhw2;
+                    projected.Rhw3 = rhw3;
                     projected.PartName = $"CrashBox-{obj.ObjectName}";
                     result.Add(projected);
                 }
@@ -203,13 +243,5 @@ namespace RetroMesh.Engine
                 : ((double.NaN, double.NaN), 0f);
         }
 
-        private (double x, double y) ProjectScreenVertex(
-            IVector3 vertex,
-            double objPosX,
-            double objPosY,
-            double objPosZ)
-        {
-            return ProjectVertex(vertex, objPosX, objPosY, objPosZ).point;
-        }
     }
 }

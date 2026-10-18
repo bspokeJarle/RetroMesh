@@ -47,6 +47,8 @@ namespace RetroMesh.Engine
             RotateToVector(coord.vert1, coord.vert1, cosRes, sinRes, axis);
             RotateToVector(coord.vert2, coord.vert2, cosRes, sinRes, axis);
             RotateToVector(coord.vert3, coord.vert3, cosRes, sinRes, axis);
+            if (coord.LightingNormal != null)
+                RotateToVector(coord.LightingNormal, coord.LightingNormal, cosRes, sinRes, axis);
 
             return CalculateNormalAndAngle(coord);
         }
@@ -76,6 +78,18 @@ namespace RetroMesh.Engine
             ny *= invLength;
             nz *= invLength;
 
+            if (coord.LightingNormal != null)
+            {
+                float authoredLength = MathF.Max(
+                    1e-6f,
+                    MathF.Sqrt(
+                        coord.LightingNormal.x * coord.LightingNormal.x
+                        + coord.LightingNormal.y * coord.LightingNormal.y
+                        + coord.LightingNormal.z * coord.LightingNormal.z));
+                nx = coord.LightingNormal.x / authoredLength;
+                ny = coord.LightingNormal.y / authoredLength;
+                nz = coord.LightingNormal.z / authoredLength;
+            }
             coord.normal1.x = nx;
             coord.normal1.y = ny;
             coord.normal1.z = nz;

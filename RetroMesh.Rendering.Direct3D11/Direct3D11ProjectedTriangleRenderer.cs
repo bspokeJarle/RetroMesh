@@ -1,5 +1,6 @@
 using RetroMesh.Engine;
 using System.Diagnostics;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Vortice.D3DCompiler;
@@ -50,10 +51,13 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     private readonly ID3D11VertexShader vertexShader;
     private readonly ID3D11PixelShader pixelShader;
     private readonly ID3D11InputLayout inputLayout;
-    private readonly ID3D11SamplerState sampler;
+    private readonly ID3D11SamplerState pointSampler;
+    private readonly ID3D11SamplerState linearSampler;
     private readonly ID3D11RasterizerState rasterizerState;
     private readonly ID3D11BlendState blendState;
     private readonly ID3D11DepthStencilState depthStencilState;
+    private readonly ID3D11Buffer lightingBuffer;
+    private readonly List<RenderLight> lights = new(8);
     private ID3D11Texture2D? backBuffer;
     private ID3D11RenderTargetView? renderTarget;
     private ID3D11Texture2D? depthBuffer;
@@ -126,11 +130,14 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 new InputElementDescription("COLOR", 0, Format.R32G32B32A32_Float, 8, 0),
                 new InputElementDescription("TEXCOORD", 0, Format.R32G32_Float, 24, 0),
                 new InputElementDescription("TEXCOORD", 1, Format.R32_Float, 32, 0),
-                new InputElementDescription("TEXCOORD", 2, Format.R32_Float, 36, 0)
+                new InputElementDescription("TEXCOORD", 2, Format.R32_Float, 36, 0),
+                new InputElementDescription("TEXCOORD", 3, Format.R32G32B32_Float, 40, 0),
+                new InputElementDescription("TEXCOORD", 4, Format.R32G32B32_Float, 52, 0),
+                new InputElementDescription("TEXCOORD", 5, Format.R32_Float, 64, 0)
             ], vertexBytecode.Span);
             created.Push(inputLayout);
 
-            sampler = device.CreateSamplerState(new SamplerDescription
+            pointSampler = device.CreateSamplerState(new SamplerDescription
             {
                 Filter = Filter.MinMagMipPoint,
                 AddressU = TextureAddressMode.Clamp,
@@ -140,7 +147,18 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 MinLOD = 0,
                 MaxLOD = float.MaxValue
             });
-            created.Push(sampler);
+            created.Push(pointSampler);
+            linearSampler = device.CreateSamplerState(new SamplerDescription
+            {
+                Filter = Filter.MinMagLinearMipPoint,
+                AddressU = TextureAddressMode.Clamp,
+                AddressV = TextureAddressMode.Clamp,
+                AddressW = TextureAddressMode.Clamp,
+                ComparisonFunc = ComparisonFunction.Never,
+                MinLOD = 0,
+                MaxLOD = float.MaxValue
+            });
+            created.Push(linearSampler);
             rasterizerState = device.CreateRasterizerState(new RasterizerDescription
             {
                 FillMode = FillMode.Solid,
@@ -161,6 +179,25 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 StencilEnable = false
             });
             created.Push(depthStencilState);
+            int lightingBufferSize = Marshal.SizeOf<LightingConstants>();
+            if (lightingBufferSize <= 0 || lightingBufferSize % 16 != 0)
+            {
+                throw new InvalidOperationException(
+                    $"Lighting constant buffer size must be a positive multiple of 16, got {lightingBufferSize}.");
+            }
+            device.CreateBuffer(new BufferDescription
+            {
+                ByteWidth = (uint)lightingBufferSize,
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.ConstantBuffer,
+                CPUAccessFlags = CpuAccessFlags.None
+            }, null, out lightingBuffer).CheckError();
+            if (lightingBuffer == null || lightingBuffer.NativePointer == 0)
+            {
+                throw new InvalidOperationException(
+                    $"Direct3D returned no native lighting buffer for {lightingBufferSize} bytes.");
+            }
+            created.Push(lightingBuffer);
             textureRegistry = new Direct3D11TextureRegistry(device);
             created.Push(textureRegistry);
             CreateBackBuffer();
@@ -208,6 +245,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
 
     public FeatureLevel FeatureLevel { get; }
     public Direct3D11TextureRegistry Textures => textureRegistry;
+    public string? BackgroundTextureId { get; set; }
     public bool VerticalSync { get; set; } = true;
     public bool CapturePerformanceTimings { get; set; }
     public Direct3D11RenderTimings LastPerformanceTimings { get; private set; }
@@ -225,6 +263,13 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     public bool RejectTrianglesBehindNearPlane { get; set; } = true;
 
     public int GetRenderingTriangleCount() => renderingTriangleCount;
+
+    public void SetLights(IReadOnlyList<RenderLight> values)
+    {
+        lights.Clear();
+        for (int index = 0; index < Math.Min(8, values.Count); index++)
+            lights.Add(values[index]);
+    }
 
     /// <summary>
     /// Triangles in the last frame that had a vertex behind the near plane. Depending on
@@ -293,13 +338,14 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         EnsureVertexBuffer(vertices.Count);
         long bufferTick = measure ? Stopwatch.GetTimestamp() : 0;
         UploadVertices();
+        UploadLights();
         long uploadTick = measure ? Stopwatch.GetTimestamp() : 0;
 
         context.OMSetRenderTargets(renderTarget!, depthStencilView);
         context.OMSetBlendState(blendState);
         context.OMSetDepthStencilState(depthStencilState);
         context.RSSetState(rasterizerState);
-        context.RSSetViewport(0, 0, width, height);
+        SetAspectFitViewport();
         context.ClearRenderTargetView(renderTarget!, ClearColor);
         context.ClearDepthStencilView(depthStencilView!, DepthStencilClearFlags.Depth, 1f, 0);
         context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
@@ -307,12 +353,17 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         context.IASetVertexBuffer(0, vertexBuffer!, (uint)VertexStride);
         context.VSSetShader(vertexShader);
         context.PSSetShader(pixelShader);
-        context.PSSetSampler(0, sampler);
+        context.PSSetConstantBuffer(0, lightingBuffer);
         long setupTick = measure ? Stopwatch.GetTimestamp() : 0;
 
         foreach (TriangleDrawBatch batch in batchBuilder.Batches)
         {
             context.PSSetShaderResource(0, textureRegistry.GetViewOrFallback(batch.TextureId));
+            context.PSSetSampler(
+                0,
+                textureRegistry.GetSampling(batch.TextureId) == TextureSamplingMode.Linear
+                    ? linearSampler
+                    : pointSampler);
             context.Draw((uint)batch.VertexCount, (uint)batch.StartVertex);
         }
 
@@ -338,11 +389,37 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         }
     }
 
+    private void SetAspectFitViewport()
+    {
+        float scale = MathF.Min(
+            width / (float)projectionWidth,
+            height / (float)projectionHeight);
+        float viewportWidth = projectionWidth * scale;
+        float viewportHeight = projectionHeight * scale;
+        float viewportX = (width - viewportWidth) * 0.5f;
+        float viewportY = (height - viewportHeight) * 0.5f;
+        context.RSSetViewport(viewportX, viewportY, viewportWidth, viewportHeight);
+    }
+
     private void BuildVerticesAndBatches(List<ProjectedTriangleMesh> triangles)
     {
         vertices.Clear();
         batchBuilder.Reset();
         nearPlaneTriangleCount = 0;
+
+        if (textureRegistry.Contains(BackgroundTextureId))
+        {
+            const float backgroundRhw = 0.0001f;
+            Vector4 white = Vector4.One;
+            batchBuilder.AppendTriangle(BackgroundTextureId);
+            vertices.Add(CreateVertex(0, 0, new TextureCoordinate(0, 0), backgroundRhw, white, 1f));
+            vertices.Add(CreateVertex(projectionWidth, 0, new TextureCoordinate(1, 0), backgroundRhw, white, 1f));
+            vertices.Add(CreateVertex(projectionWidth, projectionHeight, new TextureCoordinate(1, 1), backgroundRhw, white, 1f));
+            batchBuilder.AppendTriangle(BackgroundTextureId);
+            vertices.Add(CreateVertex(0, 0, new TextureCoordinate(0, 0), backgroundRhw, white, 1f));
+            vertices.Add(CreateVertex(projectionWidth, projectionHeight, new TextureCoordinate(1, 1), backgroundRhw, white, 1f));
+            vertices.Add(CreateVertex(0, projectionHeight, new TextureCoordinate(0, 1), backgroundRhw, white, 1f));
+        }
 
         foreach (ProjectedTriangleMesh triangle in triangles)
         {
@@ -364,31 +441,89 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
 
             Vector4 color = GetShadedColor(triangle);
             float useTexture = resolvedTexture == null ? 0f : 1f;
-            vertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture));
-            vertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture));
-            vertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture));
+            float materialMode = (float)ResolveMaterialMode(triangle);
+            vertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture, triangle.ViewPosition1, triangle.ViewNormal1, materialMode));
+            vertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture, triangle.ViewPosition2, triangle.ViewNormal2, materialMode));
+            vertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture, triangle.ViewPosition3, triangle.ViewNormal3, materialMode));
         }
 
         batchBuilder.Complete();
     }
 
-    private GpuVertex CreateVertex(int x, int y, TextureCoordinate uv, float rhw, Vector4 color, float useTexture)
+    private GpuVertex CreateVertex(int x, int y, TextureCoordinate uv, float rhw, Vector4 color, float useTexture, Vector3 viewPosition = default, Vector3 viewNormal = default, float materialMode = 0f)
     {
         var (ndcX, ndcY) = ProjectedTriangleRenderMath.ScreenToNormalizedDevice(
             x, y, projectionWidth, projectionHeight);
         float safeRhw = ProjectedTriangleRenderMath.IsRenderableReciprocalW(rhw) ? rhw : 1f;
-        return new GpuVertex(ndcX, ndcY, color, uv.U, uv.V, safeRhw, useTexture);
+        return new GpuVertex(
+            ndcX,
+            ndcY,
+            color,
+            uv.U,
+            uv.V,
+            safeRhw,
+            useTexture,
+            viewPosition,
+            viewNormal,
+            materialMode);
     }
 
     private Vector4 GetShadedColor(ProjectedTriangleMesh triangle)
     {
-        float shadeKey = RenderShadeMath.GetTriangleShadeKey(
-            triangle.CalculatedZ, triangle.TriangleAngle, ShadeNearZ, ShadeFarZ);
-        shadeKey = Math.Max(Math.Clamp(MinimumShade, 0f, 1f), shadeKey);
-        var (r, g, b) = RenderColorShading.GetShadeChannelsFromNormal(shadeKey, triangle.Color);
         float alpha = ProjectedTriangleRenderMath.ResolveOpacity(triangle.Opacity);
-        return new Vector4(r / 255f, g / 255f, b / 255f, alpha);
+        if (ResolveMaterialMode(triangle) == TriangleMaterialMode.Legacy)
+        {
+            float shadeKey = RenderShadeMath.GetTriangleShadeKey(
+                triangle.CalculatedZ,
+                triangle.TriangleAngle,
+                ShadeNearZ,
+                ShadeFarZ);
+            shadeKey = Math.Max(Math.Clamp(MinimumShade, 0f, 1f), shadeKey);
+            var (r, g, b) = RenderColorShading.GetShadeChannelsFromNormal(
+                shadeKey,
+                triangle.Color);
+            return new Vector4(r / 255f, g / 255f, b / 255f, alpha);
+        }
+
+        string hex = triangle.Color.Trim().TrimStart('#');
+        if (hex.Length != 6
+            || !uint.TryParse(
+                hex,
+                NumberStyles.HexNumber,
+                CultureInfo.InvariantCulture,
+                out uint rgb))
+        {
+            return new Vector4(0f, 1f, 1f, alpha);
+        }
+
+        return new Vector4(
+            ((rgb >> 16) & 255) / 255f,
+            ((rgb >> 8) & 255) / 255f,
+            (rgb & 255) / 255f,
+            alpha);
     }
+
+    private static TriangleMaterialMode ResolveMaterialMode(ProjectedTriangleMesh triangle)
+        => triangle.MaterialMode == TriangleMaterialMode.Legacy && triangle.IsLit
+            ? TriangleMaterialMode.Lit
+            : triangle.MaterialMode;
+
+    private void UploadLights()
+    {
+        LightingConstants constants = default;
+        constants.Header = new Vector4(lights.Count, 0, 0, 0);
+        for (int index = 0; index < lights.Count; index++)
+            constants.Set(index, ToGpuLight(lights[index]));
+
+        context.UpdateSubresource(in constants, lightingBuffer, 0, 0, 0, null);
+    }
+
+    private static GpuLight ToGpuLight(RenderLight light)
+        => new(
+            new Vector4(light.ViewPosition, (float)light.Type),
+            new Vector4(light.ViewDirection, light.Range),
+            new Vector4(light.Color, light.Intensity),
+            new Vector4(light.InnerConeCosine, light.OuterConeCosine, 0, 0));
 
     private void EnsureVertexBuffer(int requiredVertices)
     {
@@ -446,10 +581,12 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         context.ClearState();
         ((IDisposable)textureRegistry).Dispose();
         vertexBuffer?.Dispose();
+        lightingBuffer.Dispose();
         depthStencilState.Dispose();
         blendState.Dispose();
         rasterizerState.Dispose();
-        sampler.Dispose();
+        linearSampler.Dispose();
+        pointSampler.Dispose();
         inputLayout.Dispose();
         pixelShader.Dispose();
         vertexShader.Dispose();
@@ -471,5 +608,44 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         float U,
         float V,
         float Rhw,
-        float UseTexture);
+        float UseTexture,
+        Vector3 ViewPosition,
+        Vector3 ViewNormal,
+        float MaterialMode);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct GpuLight(
+        Vector4 PositionAndType,
+        Vector4 DirectionAndRange,
+        Vector4 ColorAndIntensity,
+        Vector4 ConeCosines);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LightingConstants
+    {
+        public Vector4 Header;
+        public GpuLight Light0;
+        public GpuLight Light1;
+        public GpuLight Light2;
+        public GpuLight Light3;
+        public GpuLight Light4;
+        public GpuLight Light5;
+        public GpuLight Light6;
+        public GpuLight Light7;
+
+        public void Set(int index, GpuLight value)
+        {
+            switch (index)
+            {
+                case 0: Light0 = value; break;
+                case 1: Light1 = value; break;
+                case 2: Light2 = value; break;
+                case 3: Light3 = value; break;
+                case 4: Light4 = value; break;
+                case 5: Light5 = value; break;
+                case 6: Light6 = value; break;
+                case 7: Light7 = value; break;
+            }
+        }
+    }
 }

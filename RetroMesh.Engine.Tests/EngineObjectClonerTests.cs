@@ -48,6 +48,9 @@ public class EngineObjectClonerTests
         Assert.AreEqual(new TextureCoordinate(0f, 0f), copiedTriangle.Uv1);
         Assert.AreEqual(new TextureCoordinate(1f, 0f), copiedTriangle.Uv2);
         Assert.AreEqual(new TextureCoordinate(1f, 1f), copiedTriangle.Uv3);
+        Assert.IsTrue(copiedTriangle.IsLit);
+        Assert.AreEqual(TriangleMaterialMode.Lit, copiedTriangle.MaterialMode);
+        Assert.AreEqual(0.25f, copiedTriangle.LightingNormal?.x);
     }
 
     private static Engine3dObject CreateRenderableObject() =>
@@ -79,6 +82,9 @@ public class EngineObjectClonerTests
                             Uv1 = new TextureCoordinate(0f, 0f),
                             Uv2 = new TextureCoordinate(1f, 0f),
                             Uv3 = new TextureCoordinate(1f, 1f),
+                            IsLit = true,
+                            MaterialMode = TriangleMaterialMode.Lit,
+                            LightingNormal = new EngineVector3(0.25f, 0.5f, 1f),
                             vert1 = new EngineVector3(1, 2, 3),
                             vert2 = new EngineVector3(4, 5, 6),
                             vert3 = new EngineVector3(7, 8, 9),
@@ -106,5 +112,8 @@ public class EngineObjectClonerTests
         public TextureCoordinate Uv1 { get; set; }
         public TextureCoordinate Uv2 { get; set; }
         public TextureCoordinate Uv3 { get; set; }
+        public bool IsLit { get; set; }
+        public TriangleMaterialMode MaterialMode { get; set; }
+        public IVector3? LightingNormal { get; set; }
     }
 }

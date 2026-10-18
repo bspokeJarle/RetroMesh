@@ -130,6 +130,8 @@ namespace RetroMesh.Engine
             triangleCopy.Uv1 = triangle.Uv1;
             triangleCopy.Uv2 = triangle.Uv2;
             triangleCopy.Uv3 = triangle.Uv3;
+            triangleCopy.IsLit = triangle.IsLit;
+            triangleCopy.MaterialMode = triangle.MaterialMode;
             triangleCopy.noHidden = triangle.noHidden;
 
             var mesh = triangle as EngineTriangleMesh;
@@ -139,6 +141,7 @@ namespace RetroMesh.Engine
             CopyOptionalVector(mesh != null ? mesh.Normal1Raw : triangle.normal1, vectorFactory, value => triangleCopy.normal1 = value);
             CopyOptionalVector(mesh != null ? mesh.Normal2Raw : triangle.normal2, vectorFactory, value => triangleCopy.normal2 = value);
             CopyOptionalVector(mesh != null ? mesh.Normal3Raw : triangle.normal3, vectorFactory, value => triangleCopy.normal3 = value);
+            CopyOptionalVector(triangle.LightingNormal, vectorFactory, value => triangleCopy.LightingNormal = value);
 
             return triangleCopy;
         }

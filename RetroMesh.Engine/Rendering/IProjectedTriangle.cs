@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace RetroMesh.Engine
 {
     public interface IProjectedTriangle
@@ -22,5 +24,13 @@ namespace RetroMesh.Engine
         float Rhw1 { get; set; }
         float Rhw2 { get; set; }
         float Rhw3 { get; set; }
+        bool IsLit { get => false; set { } }
+        TriangleMaterialMode MaterialMode { get => TriangleMaterialMode.Legacy; set { } }
+        Vector3 ViewPosition1 { get => default; set { } }
+        Vector3 ViewPosition2 { get => default; set { } }
+        Vector3 ViewPosition3 { get => default; set { } }
+        Vector3 ViewNormal1 { get => Vector3.UnitZ; set { } }
+        Vector3 ViewNormal2 { get => Vector3.UnitZ; set { } }
+        Vector3 ViewNormal3 { get => Vector3.UnitZ; set { } }
     }
 }
