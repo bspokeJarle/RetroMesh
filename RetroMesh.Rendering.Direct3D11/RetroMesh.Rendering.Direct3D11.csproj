@@ -4,6 +4,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>true</IsPackable>
+    <PackageId>RetroMesh.Rendering.Direct3D11</PackageId>
+    <VersionPrefix>0.3.0</VersionPrefix>
+    <Title>RetroMesh Direct3D 11 Renderer</Title>
+    <Authors>Jarle Adolfsen</Authors>
+    <Company>Jatech Game Development</Company>
+    <Description>Direct3D 11 renderer for RetroMesh projected triangles.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,5 +26,7 @@
          output so the shader can be tweaked and rerun without a rebuild. -->
     <EmbeddedResource Include="Shaders\ProjectedTriangle.hlsl" LogicalName="RetroMesh.Rendering.Direct3D11.Shaders.ProjectedTriangle.hlsl" />
     <None Include="Shaders\ProjectedTriangle.hlsl" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="README.md" Pack="true" PackagePath="README.md" />
+    <None Include="..\RetroMesh.Engine\LICENSE" Pack="true" PackagePath="LICENSE" />
   </ItemGroup>
 </Project>

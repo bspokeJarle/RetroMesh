@@ -1,0 +1,46 @@
+name: Publish RetroMesh packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build, test, and pack
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          .\build\Build-RetroMeshEnginePackage.ps1 -Version $version
+      - name: Publish to GitHub Packages
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          foreach ($id in @('RetroMesh.Engine', 'RetroMesh.Rendering.Direct3D11')) {
+            $package = Join-Path 'artifacts\packages' "$id.$version.nupkg"
+            if (-not (Test-Path -LiteralPath $package)) { throw "Missing package: $package" }
+            dotnet nuget push $package --source 'https://nuget.pkg.github.com/bspokeJarle/index.json' --api-key $env:GITHUB_TOKEN --skip-duplicate
+            if ($LASTEXITCODE -ne 0) { throw "Publishing $package failed." }
+          }
+      - name: Create public release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          gh release create '${{ github.ref_name }}' `
+            "artifacts/packages/RetroMesh.Engine.$version.nupkg" `
+            "artifacts/packages/RetroMesh.Rendering.Direct3D11.$version.nupkg" `
+            --title "RetroMesh $version" --generate-notes --verify-tag

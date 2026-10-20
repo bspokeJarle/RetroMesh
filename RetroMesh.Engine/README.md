@@ -136,7 +136,7 @@ dotnet build .\RetroMesh.Engine.slnx --no-restore
 dotnet test .\RetroMesh.Engine.slnx --no-restore
 ```
 
-To build, test, and create a local NuGet package in `artifacts/packages`:
+To build, test, and create both local NuGet packages in `artifacts/packages`:
 
 ```powershell
 .\build\Build-RetroMeshEnginePackage.ps1
@@ -145,7 +145,7 @@ To build, test, and create a local NuGet package in `artifacts/packages`:
 Use `-Version` when preparing a specific GitHub Packages upload:
 
 ```powershell
-.\build\Build-RetroMeshEnginePackage.ps1 -Version 0.1.1
+.\build\Build-RetroMeshEnginePackage.ps1 -Version 0.3.0
 ```
 
 When changing engine contracts inside the current combined repository, also run
