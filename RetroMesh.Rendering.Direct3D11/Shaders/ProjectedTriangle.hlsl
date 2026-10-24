@@ -1,5 +1,8 @@
 Texture2D TriangleTexture : register(t0);
+Texture2D<float> ShadowMap0 : register(t1);
+Texture2D<float> ShadowMap1 : register(t2);
 SamplerState TriangleSampler : register(s0);
+SamplerComparisonState ShadowSampler : register(s1);
 
 struct SceneLight
 {
@@ -13,6 +16,14 @@ cbuffer SceneLighting : register(b0)
 {
     float4 LightingHeader;
     SceneLight Lights[8];
+};
+
+cbuffer SceneShadows : register(b1)
+{
+    float4 ShadowHeader;
+    row_major float4x4 ShadowViewProjection[2];
+    // x = source light index, y = depth bias, z = normal bias, w = strength.
+    float4 ShadowParameters[2];
 };
 
 struct VertexInput
@@ -55,6 +66,74 @@ PixelInput VSMain(VertexInput input)
     output.ViewNormal = input.ViewNormal;
     output.MaterialMode = input.MaterialMode;
     return output;
+}
+
+struct ShadowPixelInput
+{
+    float4 Position : SV_POSITION;
+    float2 Uv : TEXCOORD0;
+    float UseTexture : TEXCOORD1;
+};
+
+ShadowPixelInput ShadowVS(VertexInput input)
+{
+    ShadowPixelInput output;
+    output.Position = mul(float4(input.ViewPosition, 1.0f), ShadowViewProjection[0]);
+    output.Uv = input.Uv;
+    output.UseTexture = input.UseTexture;
+    return output;
+}
+
+void ShadowPS(ShadowPixelInput input)
+{
+    if (input.UseTexture > 0.5f)
+    {
+        float alpha = TriangleTexture.Sample(TriangleSampler, input.Uv).a;
+        clip(alpha - 0.01f);
+    }
+}
+
+float SampleShadowSlot(
+    int slot,
+    float3 viewPosition,
+    float3 viewNormal)
+{
+    float4 parameters = ShadowParameters[slot];
+    float3 biasedPosition = viewPosition + normalize(viewNormal) * parameters.z;
+    float4 clipPosition = mul(
+        float4(biasedPosition, 1.0f),
+        ShadowViewProjection[slot]);
+    if (clipPosition.w <= 0.00001f)
+        return 1.0f;
+
+    float3 projected = clipPosition.xyz / clipPosition.w;
+    float2 uv = projected.xy * float2(0.5f, -0.5f) + 0.5f;
+    if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f
+        || projected.z < 0.0f || projected.z > 1.0f)
+    {
+        return 1.0f;
+    }
+
+    float comparisonDepth = projected.z - parameters.y;
+    float visibility = slot == 0
+        ? ShadowMap0.SampleCmpLevelZero(ShadowSampler, uv, comparisonDepth)
+        : ShadowMap1.SampleCmpLevelZero(ShadowSampler, uv, comparisonDepth);
+    return lerp(1.0f, visibility, saturate(parameters.w));
+}
+
+float CalculateShadow(
+    int lightIndex,
+    float3 viewPosition,
+    float3 viewNormal)
+{
+    int count = min((int)ShadowHeader.x, 2);
+    [unroll]
+    for (int slot = 0; slot < 2; slot++)
+    {
+        if (slot < count && (int)ShadowParameters[slot].x == lightIndex)
+            return SampleShadowSlot(slot, viewPosition, viewNormal);
+    }
+    return 1.0f;
 }
 
 float3 CalculateLighting(float3 viewPosition, float3 viewNormal)
@@ -102,7 +181,8 @@ float3 CalculateLighting(float3 viewPosition, float3 viewNormal)
         }
 
         float diffuse = saturate(dot(normal, toLight));
-        result += lightColor * intensity * attenuation * diffuse;
+        float shadow = CalculateShadow(index, viewPosition, normal);
+        result += lightColor * intensity * attenuation * diffuse * shadow;
     }
     return max(result, 0.0f);
 }

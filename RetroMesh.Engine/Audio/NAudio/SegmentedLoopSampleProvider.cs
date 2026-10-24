@@ -13,7 +13,7 @@ internal sealed class SegmentedLoopSampleProvider : ISampleProvider
 {
     private bool enableLogging = false;
     private readonly ISampleProvider _source;
-    private readonly AudioFileReader _file;
+    private readonly WaveStream _file;
     private readonly WaveFormat _format;
     private readonly SoundSegments _segments;
 
@@ -26,7 +26,7 @@ internal sealed class SegmentedLoopSampleProvider : ISampleProvider
 
     public SegmentedLoopSampleProvider(
         ISampleProvider source,
-        AudioFileReader file,
+        WaveStream file,
         SoundSegments segments,
         WaveFormat targetFormat)
     {

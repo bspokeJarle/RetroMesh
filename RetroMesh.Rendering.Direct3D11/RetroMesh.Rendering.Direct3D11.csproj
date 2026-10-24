@@ -6,7 +6,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>true</IsPackable>
     <PackageId>RetroMesh.Rendering.Direct3D11</PackageId>
-    <VersionPrefix>0.3.0</VersionPrefix>
+    <VersionPrefix>0.4.0</VersionPrefix>
+    <VersionSuffix>preview.1</VersionSuffix>
     <Title>RetroMesh Direct3D 11 Renderer</Title>
     <Authors>Jarle Adolfsen</Authors>
     <Company>Jatech Game Development</Company>

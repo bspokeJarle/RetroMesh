@@ -42,7 +42,9 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     private const string ShaderResourceName = "RetroMesh.Rendering.Direct3D11.Shaders.ProjectedTriangle.hlsl";
     private static readonly int VertexStride = Marshal.SizeOf<GpuVertex>();
     private readonly List<GpuVertex> vertices = new(InitialTriangleCapacity * 3);
+    private readonly List<GpuVertex> shadowVertices = new(InitialTriangleCapacity * 3);
     private readonly TriangleDrawBatchBuilder batchBuilder = new();
+    private readonly TriangleDrawBatchBuilder shadowBatchBuilder = new();
     private Direct3D11TextureRegistry textureRegistry = null!;
     private readonly IDXGIFactory2 factory;
     private readonly ID3D11Device device;
@@ -50,20 +52,28 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     private readonly IDXGISwapChain1 swapChain;
     private readonly ID3D11VertexShader vertexShader;
     private readonly ID3D11PixelShader pixelShader;
+    private readonly ID3D11VertexShader shadowVertexShader;
+    private readonly ID3D11PixelShader shadowPixelShader;
     private readonly ID3D11InputLayout inputLayout;
     private readonly ID3D11SamplerState pointSampler;
     private readonly ID3D11SamplerState linearSampler;
+    private readonly ID3D11SamplerState shadowSampler;
     private readonly ID3D11RasterizerState rasterizerState;
+    private readonly ID3D11RasterizerState shadowRasterizerState;
     private readonly ID3D11BlendState blendState;
     private readonly ID3D11DepthStencilState depthStencilState;
     private readonly ID3D11Buffer lightingBuffer;
+    private readonly ID3D11Buffer shadowConstantsBuffer;
+    private readonly ShadowMapSlot?[] shadowMapSlots = new ShadowMapSlot?[RenderShadowLightSelection.MaximumShadowCastingLights];
     private readonly List<RenderLight> lights = new(8);
     private ID3D11Texture2D? backBuffer;
     private ID3D11RenderTargetView? renderTarget;
     private ID3D11Texture2D? depthBuffer;
     private ID3D11DepthStencilView? depthStencilView;
     private ID3D11Buffer? vertexBuffer;
+    private ID3D11Buffer? shadowVertexBuffer;
     private int vertexCapacity;
+    private int shadowVertexCapacity;
     private int width;
     private int height;
     private int projectionWidth;
@@ -120,10 +130,16 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
 
             ReadOnlyMemory<byte> vertexBytecode = CompileEmbeddedShader("VSMain", "vs_5_0");
             ReadOnlyMemory<byte> pixelBytecode = CompileEmbeddedShader("PSMain", "ps_5_0");
+            ReadOnlyMemory<byte> shadowVertexBytecode = CompileEmbeddedShader("ShadowVS", "vs_5_0");
+            ReadOnlyMemory<byte> shadowPixelBytecode = CompileEmbeddedShader("ShadowPS", "ps_5_0");
             vertexShader = device.CreateVertexShader(vertexBytecode.Span);
             created.Push(vertexShader);
             pixelShader = device.CreatePixelShader(pixelBytecode.Span);
             created.Push(pixelShader);
+            shadowVertexShader = device.CreateVertexShader(shadowVertexBytecode.Span);
+            created.Push(shadowVertexShader);
+            shadowPixelShader = device.CreatePixelShader(shadowPixelBytecode.Span);
+            created.Push(shadowPixelShader);
             inputLayout = device.CreateInputLayout(
             [
                 new InputElementDescription("POSITION", 0, Format.R32G32_Float, 0, 0),
@@ -159,6 +175,18 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 MaxLOD = float.MaxValue
             });
             created.Push(linearSampler);
+            shadowSampler = device.CreateSamplerState(new SamplerDescription
+            {
+                Filter = Filter.ComparisonMinMagLinearMipPoint,
+                AddressU = TextureAddressMode.Border,
+                AddressV = TextureAddressMode.Border,
+                AddressW = TextureAddressMode.Border,
+                ComparisonFunc = ComparisonFunction.LessEqual,
+                BorderColor = new Color4(1f, 1f, 1f, 1f),
+                MinLOD = 0,
+                MaxLOD = float.MaxValue
+            });
+            created.Push(shadowSampler);
             rasterizerState = device.CreateRasterizerState(new RasterizerDescription
             {
                 FillMode = FillMode.Solid,
@@ -169,6 +197,20 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 AntialiasedLineEnable = false
             });
             created.Push(rasterizerState);
+            // The main projected pass deliberately keeps legacy geometry alive at the
+            // camera plane. A shadow map cannot use that state: disabling depth clipping
+            // lets casters behind the light or outside its near/far planes clamp into the
+            // depth texture and can hide every useful floor shadow.
+            shadowRasterizerState = device.CreateRasterizerState(new RasterizerDescription
+            {
+                FillMode = FillMode.Solid,
+                CullMode = CullMode.None,
+                DepthClipEnable = true,
+                ScissorEnable = false,
+                MultisampleEnable = false,
+                AntialiasedLineEnable = false
+            });
+            created.Push(shadowRasterizerState);
             blendState = device.CreateBlendState(BlendDescription.AlphaBlend);
             created.Push(blendState);
             depthStencilState = device.CreateDepthStencilState(new DepthStencilDescription
@@ -198,6 +240,22 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                     $"Direct3D returned no native lighting buffer for {lightingBufferSize} bytes.");
             }
             created.Push(lightingBuffer);
+            int shadowConstantsBufferSize = Marshal.SizeOf<ShadowConstants>();
+            if (shadowConstantsBufferSize <= 0 || shadowConstantsBufferSize % 16 != 0)
+            {
+                throw new InvalidOperationException(
+                    $"Shadow constant buffer size must be a positive multiple of 16, got {shadowConstantsBufferSize}.");
+            }
+            device.CreateBuffer(new BufferDescription
+            {
+                ByteWidth = (uint)shadowConstantsBufferSize,
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.ConstantBuffer,
+                CPUAccessFlags = CpuAccessFlags.None
+            }, null, out shadowConstantsBuffer).CheckError();
+            if (shadowConstantsBuffer == null || shadowConstantsBuffer.NativePointer == 0)
+                throw new InvalidOperationException("Direct3D returned no native shadow constant buffer.");
+            created.Push(shadowConstantsBuffer);
             textureRegistry = new Direct3D11TextureRegistry(device);
             created.Push(textureRegistry);
             CreateBackBuffer();
@@ -266,9 +324,13 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
 
     public void SetLights(IReadOnlyList<RenderLight> values)
     {
+        ArgumentNullException.ThrowIfNull(values);
         lights.Clear();
         for (int index = 0; index < Math.Min(8, values.Count); index++)
+        {
+            values[index].Shadow?.Validate();
             lights.Add(values[index]);
+        }
     }
 
     /// <summary>
@@ -336,9 +398,12 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         renderingTriangleCount = vertices.Count / 3;
         bool bufferResized = vertices.Count > vertexCapacity;
         EnsureVertexBuffer(vertices.Count);
+        EnsureShadowVertexBuffer(shadowVertices.Count);
         long bufferTick = measure ? Stopwatch.GetTimestamp() : 0;
         UploadVertices();
+        UploadShadowVertices();
         UploadLights();
+        RenderShadowMaps();
         long uploadTick = measure ? Stopwatch.GetTimestamp() : 0;
 
         context.OMSetRenderTargets(renderTarget!, depthStencilView);
@@ -354,6 +419,9 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         context.VSSetShader(vertexShader);
         context.PSSetShader(pixelShader);
         context.PSSetConstantBuffer(0, lightingBuffer);
+        context.PSSetConstantBuffer(1, shadowConstantsBuffer);
+        context.PSSetSampler(1, shadowSampler);
+        BindShadowMapResources();
         long setupTick = measure ? Stopwatch.GetTimestamp() : 0;
 
         foreach (TriangleDrawBatch batch in batchBuilder.Batches)
@@ -404,7 +472,9 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     private void BuildVerticesAndBatches(List<ProjectedTriangleMesh> triangles)
     {
         vertices.Clear();
+        shadowVertices.Clear();
         batchBuilder.Reset();
+        shadowBatchBuilder.Reset();
         nearPlaneTriangleCount = 0;
 
         if (textureRegistry.Contains(BackgroundTextureId))
@@ -445,10 +515,28 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             vertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture, triangle.ViewPosition1, triangle.ViewNormal1, materialMode));
             vertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture, triangle.ViewPosition2, triangle.ViewNormal2, materialMode));
             vertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture, triangle.ViewPosition3, triangle.ViewNormal3, materialMode));
+
+            if (ShouldCastShadow(triangle))
+            {
+                shadowBatchBuilder.AppendTriangle(resolvedTexture);
+                shadowVertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture, triangle.ViewPosition1, triangle.ViewNormal1, materialMode));
+                shadowVertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture, triangle.ViewPosition2, triangle.ViewNormal2, materialMode));
+                shadowVertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture, triangle.ViewPosition3, triangle.ViewNormal3, materialMode));
+            }
         }
 
         batchBuilder.Complete();
+        shadowBatchBuilder.Complete();
     }
+
+    private static bool ShouldCastShadow(ProjectedTriangleMesh triangle)
+        => !triangle.UseEffectRenderingPipeline
+           && !string.Equals(triangle.PartName, "Shadow", StringComparison.Ordinal)
+           && !string.Equals(
+               triangle.PartName,
+               RenderPipelineMarkers.ParticleShadowPartName,
+               StringComparison.Ordinal)
+           && ProjectedTriangleRenderMath.ResolveOpacity(triangle.Opacity) >= 0.5f;
 
     private GpuVertex CreateVertex(int x, int y, TextureCoordinate uv, float rhw, Vector4 color, float useTexture, Vector3 viewPosition = default, Vector3 viewNormal = default, float materialMode = 0f)
     {
@@ -525,6 +613,128 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             new Vector4(light.Color, light.Intensity),
             new Vector4(light.InnerConeCosine, light.OuterConeCosine, 0, 0));
 
+    private void RenderShadowMaps()
+    {
+        IReadOnlyList<int> selectedIndices = RenderShadowLightSelection.Select(lights);
+        if (shadowVertices.Count == 0)
+            selectedIndices = [];
+
+        for (int slotIndex = 0; slotIndex < shadowMapSlots.Length; slotIndex++)
+        {
+            context.PSSetShaderResource((uint)(slotIndex + 1), null!);
+            if (slotIndex >= selectedIndices.Count)
+                continue;
+
+            int lightIndex = selectedIndices[slotIndex];
+            RenderLight light = lights[lightIndex];
+            RenderShadowSettings settings = light.Shadow!;
+            ShadowMapSlot slot = EnsureShadowMapSlot(slotIndex, settings.MapSize);
+            Matrix4x4 matrix = RenderShadowProjectionMath.CreateViewProjection(light);
+
+            ShadowConstants passConstants = default;
+            passConstants.Header = new Vector4(1, 0, 0, 0);
+            passConstants.ViewProjection0 = matrix;
+            context.UpdateSubresource(in passConstants, shadowConstantsBuffer, 0, 0, 0, null);
+
+            context.OMSetRenderTargets((ID3D11RenderTargetView)null!, slot.DepthView);
+            context.OMSetBlendState(null);
+            context.OMSetDepthStencilState(depthStencilState);
+            context.RSSetState(shadowRasterizerState);
+            context.RSSetViewport(0, 0, settings.MapSize, settings.MapSize);
+            context.ClearDepthStencilView(slot.DepthView, DepthStencilClearFlags.Depth, 1f, 0);
+            context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            context.IASetInputLayout(inputLayout);
+            context.IASetVertexBuffer(0, shadowVertexBuffer!, (uint)VertexStride);
+            context.VSSetShader(shadowVertexShader);
+            context.VSSetConstantBuffer(1, shadowConstantsBuffer);
+            context.PSSetShader(shadowPixelShader);
+
+            foreach (TriangleDrawBatch batch in shadowBatchBuilder.Batches)
+            {
+                context.PSSetShaderResource(0, textureRegistry.GetViewOrFallback(batch.TextureId));
+                context.PSSetSampler(
+                    0,
+                    textureRegistry.GetSampling(batch.TextureId) == TextureSamplingMode.Linear
+                        ? linearSampler
+                        : pointSampler);
+                context.Draw((uint)batch.VertexCount, (uint)batch.StartVertex);
+            }
+        }
+
+        ShadowConstants sceneConstants = default;
+        sceneConstants.Header = new Vector4(selectedIndices.Count, 0, 0, 0);
+        for (int slotIndex = 0; slotIndex < selectedIndices.Count; slotIndex++)
+        {
+            int lightIndex = selectedIndices[slotIndex];
+            RenderLight light = lights[lightIndex];
+            RenderShadowSettings settings = light.Shadow!;
+            sceneConstants.Set(
+                slotIndex,
+                RenderShadowProjectionMath.CreateViewProjection(light),
+                new Vector4(
+                    lightIndex,
+                    settings.DepthBias,
+                    settings.NormalBias,
+                    settings.Strength));
+        }
+        context.UpdateSubresource(in sceneConstants, shadowConstantsBuffer, 0, 0, 0, null);
+    }
+
+    private void BindShadowMapResources()
+    {
+        IReadOnlyList<int> selectedIndices = RenderShadowLightSelection.Select(lights);
+        int count = shadowVertices.Count == 0 ? 0 : selectedIndices.Count;
+        for (int slotIndex = 0; slotIndex < shadowMapSlots.Length; slotIndex++)
+        {
+            context.PSSetShaderResource(
+                (uint)(slotIndex + 1),
+                slotIndex < count ? shadowMapSlots[slotIndex]!.ResourceView : null!);
+        }
+    }
+
+    private ShadowMapSlot EnsureShadowMapSlot(int slotIndex, int mapSize)
+    {
+        ShadowMapSlot? current = shadowMapSlots[slotIndex];
+        if (current?.MapSize == mapSize)
+            return current;
+
+        current?.Dispose();
+        ID3D11Texture2D texture = device.CreateTexture2D(new Texture2DDescription
+        {
+            Width = (uint)mapSize,
+            Height = (uint)mapSize,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.R32_Typeless,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.DepthStencil | BindFlags.ShaderResource
+        });
+        ID3D11DepthStencilView depthView = device.CreateDepthStencilView(
+            texture,
+            new DepthStencilViewDescription
+            {
+                Format = Format.D32_Float,
+                ViewDimension = DepthStencilViewDimension.Texture2D,
+                Texture2D = new Texture2DDepthStencilView { MipSlice = 0 }
+            });
+        ID3D11ShaderResourceView resourceView = device.CreateShaderResourceView(
+            texture,
+            new ShaderResourceViewDescription
+            {
+                Format = Format.R32_Float,
+                ViewDimension = ShaderResourceViewDimension.Texture2D,
+                Texture2D = new Texture2DShaderResourceView
+                {
+                    MostDetailedMip = 0,
+                    MipLevels = 1
+                }
+            });
+        var created = new ShadowMapSlot(mapSize, texture, depthView, resourceView);
+        shadowMapSlots[slotIndex] = created;
+        return created;
+    }
+
     private void EnsureVertexBuffer(int requiredVertices)
     {
         if (requiredVertices <= vertexCapacity)
@@ -535,6 +745,24 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         vertexBuffer = device.CreateBuffer(new BufferDescription
         {
             ByteWidth = (uint)(vertexCapacity * VertexStride),
+            Usage = ResourceUsage.Dynamic,
+            BindFlags = BindFlags.VertexBuffer,
+            CPUAccessFlags = CpuAccessFlags.Write
+        });
+    }
+
+    private void EnsureShadowVertexBuffer(int requiredVertices)
+    {
+        if (requiredVertices <= shadowVertexCapacity)
+            return;
+
+        shadowVertexCapacity = Math.Max(
+            requiredVertices,
+            Math.Max(InitialTriangleCapacity * 3, shadowVertexCapacity * 2));
+        shadowVertexBuffer?.Dispose();
+        shadowVertexBuffer = device.CreateBuffer(new BufferDescription
+        {
+            ByteWidth = (uint)(shadowVertexCapacity * VertexStride),
             Usage = ResourceUsage.Dynamic,
             BindFlags = BindFlags.VertexBuffer,
             CPUAccessFlags = CpuAccessFlags.Write
@@ -553,6 +781,24 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             Buffer.MemoryCopy(sourcePointer, (void*)mapped.DataPointer, bytes, bytes);
         }
         context.Unmap(vertexBuffer!, 0);
+    }
+
+    private unsafe void UploadShadowVertices()
+    {
+        if (shadowVertices.Count == 0)
+            return;
+        MappedSubresource mapped = context.Map(
+            shadowVertexBuffer!,
+            0,
+            MapMode.WriteDiscard,
+            Vortice.Direct3D11.MapFlags.None);
+        ReadOnlySpan<GpuVertex> source = CollectionsMarshal.AsSpan(shadowVertices);
+        fixed (GpuVertex* sourcePointer = source)
+        {
+            long bytes = source.Length * sizeof(GpuVertex);
+            Buffer.MemoryCopy(sourcePointer, (void*)mapped.DataPointer, bytes, bytes);
+        }
+        context.Unmap(shadowVertexBuffer!, 0);
     }
 
     private void CreateBackBuffer()
@@ -580,14 +826,22 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         disposed = true;
         context.ClearState();
         ((IDisposable)textureRegistry).Dispose();
+        foreach (ShadowMapSlot? slot in shadowMapSlots)
+            slot?.Dispose();
+        shadowVertexBuffer?.Dispose();
         vertexBuffer?.Dispose();
+        shadowConstantsBuffer.Dispose();
         lightingBuffer.Dispose();
         depthStencilState.Dispose();
         blendState.Dispose();
+        shadowRasterizerState.Dispose();
         rasterizerState.Dispose();
         linearSampler.Dispose();
         pointSampler.Dispose();
+        shadowSampler.Dispose();
         inputLayout.Dispose();
+        shadowPixelShader.Dispose();
+        shadowVertexShader.Dispose();
         pixelShader.Dispose();
         vertexShader.Dispose();
         depthStencilView?.Dispose();
@@ -646,6 +900,48 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 case 6: Light6 = value; break;
                 case 7: Light7 = value; break;
             }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ShadowConstants
+    {
+        public Vector4 Header;
+        public Matrix4x4 ViewProjection0;
+        public Matrix4x4 ViewProjection1;
+        public Vector4 Parameters0;
+        public Vector4 Parameters1;
+
+        public void Set(int slot, Matrix4x4 matrix, Vector4 parameters)
+        {
+            if (slot == 0)
+            {
+                ViewProjection0 = matrix;
+                Parameters0 = parameters;
+            }
+            else if (slot == 1)
+            {
+                ViewProjection1 = matrix;
+                Parameters1 = parameters;
+            }
+        }
+    }
+
+    private sealed class ShadowMapSlot(
+        int mapSize,
+        ID3D11Texture2D texture,
+        ID3D11DepthStencilView depthView,
+        ID3D11ShaderResourceView resourceView) : IDisposable
+    {
+        public int MapSize { get; } = mapSize;
+        public ID3D11DepthStencilView DepthView { get; } = depthView;
+        public ID3D11ShaderResourceView ResourceView { get; } = resourceView;
+
+        public void Dispose()
+        {
+            ResourceView.Dispose();
+            DepthView.Dispose();
+            texture.Dispose();
         }
     }
 }

@@ -142,6 +142,26 @@ namespace RetroMesh.Engine
         void PlayMusic(SoundDefinition definition, float? volumeOverride = null);
 
         /// <summary>
+        /// Starts one track on the music channel and returns its playback handle.
+        /// OneShot supports data-authored score sequences; SegmentedLoop retains
+        /// the established looping-scene-music behavior.
+        /// </summary>
+        IAudioInstance PlayMusicTrack(
+            SoundDefinition definition,
+            AudioPlayMode mode,
+            float? volumeOverride = null)
+        {
+            StopMusic();
+            return Play(
+                definition,
+                mode,
+                new AudioPlayOptions
+                {
+                    VolumeOverride = volumeOverride ?? definition.Settings.Volume
+                });
+        }
+
+        /// <summary>
         /// Current background music volume. Used by voice ducking to restore
         /// the exact volume that was active before speech started.
         /// </summary>

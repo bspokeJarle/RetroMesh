@@ -1,5 +1,6 @@
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
+using NAudio.Vorbis;
 using System.Collections.Concurrent;
 using System.Threading;
 
@@ -73,19 +74,27 @@ public sealed class NAudioAudioPlayer : IAudioPlayer, IDisposable
         if (!System.IO.File.Exists(fullPath))
             throw new System.IO.FileNotFoundException($"Audio file not found: {fullPath}");
 
-        // AudioFileReader acts as both a decoded stream and an ISampleProvider.
-        var fileReader = new AudioFileReader(fullPath);
+        // Ogg Vorbis is an approved runtime format. Windows Media Foundation
+        // does not decode it reliably, so use the established NAudio Vorbis
+        // reader while retaining AudioFileReader for the existing formats.
+        WaveStream fileReader = Path.GetExtension(fullPath).Equals(
+            ".ogg",
+            StringComparison.OrdinalIgnoreCase)
+            ? new VorbisWaveReader(fullPath)
+            : new AudioFileReader(fullPath);
 
         // For segmented-loop sounds the loop provider must wrap the file reader
         // directly so that loop-back seeks are not blocked by intermediate
         // resampler / channel-converter buffers.
         SegmentedLoopSampleProvider? loopProvider = null;
-        ISampleProvider source = fileReader;
+        ISampleProvider source = fileReader is ISampleProvider sampleReader
+            ? sampleReader
+            : fileReader.ToSampleProvider();
 
         if (mode == AudioPlayMode.SegmentedLoop)
         {
             loopProvider = new SegmentedLoopSampleProvider(
-                fileReader,
+                source,
                 fileReader,
                 definition.Segments,
                 fileReader.WaveFormat);
@@ -154,7 +163,7 @@ public sealed class NAudioAudioPlayer : IAudioPlayer, IDisposable
     public void PlayOneShot(SoundDefinition definition, AudioPlayOptions? options = null)
     {
         _ = Play(definition, AudioPlayMode.OneShot, options);
-        // For one-shot, we rely on AudioFileReader naturally reaching EOF.
+        // For one-shot, we rely on the decoded WaveStream naturally reaching EOF.
     }
 
     public void Stop(IAudioInstance instance, bool playEndSegment)
@@ -194,12 +203,31 @@ public sealed class NAudioAudioPlayer : IAudioPlayer, IDisposable
     /// Any previously playing music instance is stopped first.
     /// </summary>
     public void PlayMusic(SoundDefinition definition, float? volumeOverride = null)
+        => _ = PlayMusicTrack(
+            definition,
+            AudioPlayMode.SegmentedLoop,
+            volumeOverride);
+
+    public IAudioInstance PlayMusicTrack(
+        SoundDefinition definition,
+        AudioPlayMode mode,
+        float? volumeOverride = null)
     {
+        if (mode is not AudioPlayMode.OneShot and not AudioPlayMode.SegmentedLoop)
+            throw new ArgumentOutOfRangeException(nameof(mode));
+
         // Stop the previous music instance before starting a new one.
         if (_musicInstance != null)
         {
-            if (Logger.ShouldLog(enableLogging)) Logger.Log("Audio: Stopping previous music instance before starting new.");
-            FadeOutAndStopMusicInstance(_musicInstance);
+            if (_musicInstance.IsPlaying)
+            {
+                if (Logger.ShouldLog(enableLogging)) Logger.Log("Audio: Stopping previous music instance before starting new.");
+                FadeOutAndStopMusicInstance(_musicInstance);
+            }
+            else
+            {
+                _musicInstance = null;
+            }
         }
 
         // Clamp the requested music volume to a safe range.
@@ -214,10 +242,11 @@ public sealed class NAudioAudioPlayer : IAudioPlayer, IDisposable
             $"loopStart={definition.Segments.LoopStart:F2}, " +
             $"loopEnd={definition.Segments.LoopEnd:F2}, end={definition.Segments.End:F2}");
 
-        // Music uses segmented looping so intro / loop / outro boundaries can be respected.
-        var instance = Play(
+        // Keep both looping scene music and finite authored sequence tracks on
+        // the one established non-spatial music channel.
+        IAudioInstance instance = Play(
             definition,
-            AudioPlayMode.SegmentedLoop,
+            mode,
             new AudioPlayOptions
             {
                 VolumeOverride = vol
@@ -226,6 +255,7 @@ public sealed class NAudioAudioPlayer : IAudioPlayer, IDisposable
 
         // The current implementation always returns NAudioAudioInstance.
         _musicInstance = instance as NAudioAudioInstance;
+        return instance;
     }
 
     private float ApplyUserSettingsVolume(SoundDefinition definition, float baseVolume)
@@ -368,6 +398,8 @@ public sealed class NAudioAudioPlayer : IAudioPlayer, IDisposable
             {
                 instance.MarkFinished();
                 instance.DisposeResources();
+                if (ReferenceEquals(_musicInstance, instance))
+                    _musicInstance = null;
             }
             return;
         }

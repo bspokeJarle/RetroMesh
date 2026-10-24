@@ -18,5 +18,12 @@ namespace RetroMesh.Engine
         float Intensity,
         float Range,
         float InnerConeCosine,
-        float OuterConeCosine);
+        float OuterConeCosine)
+    {
+        /// <summary>
+        /// Optional shadow-map configuration. A null value preserves the pre-0.4
+        /// lighting path and does not allocate or render a shadow map.
+        /// </summary>
+        public RenderShadowSettings? Shadow { get; init; }
+    }
 }
