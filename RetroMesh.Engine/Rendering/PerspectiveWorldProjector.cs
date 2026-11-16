@@ -20,18 +20,21 @@ namespace RetroMesh.Engine
         private readonly TryResolveRenderPosition<TObject> tryResolveRenderPosition;
         private readonly Func<TObject, bool> includeObject;
         private readonly Func<TObject, bool> includeCrashBoxDebug;
+        private readonly Func<TObject, ProjectionViewportCullingMode> resolveViewportCullingMode;
 
         public PerspectiveWorldProjector(
             IProjectionViewport viewport,
             Func<TTriangle> triangleFactory,
             TryResolveRenderPosition<TObject> tryResolveRenderPosition,
             Func<TObject, bool>? includeObject = null,
-            Func<TObject, bool>? includeCrashBoxDebug = null)
+            Func<TObject, bool>? includeCrashBoxDebug = null,
+            Func<TObject, ProjectionViewportCullingMode>? resolveViewportCullingMode = null)
         {
             this.viewport = viewport ?? throw new ArgumentNullException(nameof(viewport));
             this.tryResolveRenderPosition = tryResolveRenderPosition ?? throw new ArgumentNullException(nameof(tryResolveRenderPosition));
             this.includeObject = includeObject ?? IncludeEveryObject;
             this.includeCrashBoxDebug = includeCrashBoxDebug ?? IncludeNoCrashBoxDebug;
+            this.resolveViewportCullingMode = resolveViewportCullingMode ?? ResolveTriangleCentroidCulling;
             projectionPipeline = new PerspectiveProjectionPipeline<TTriangle>(
                 this.viewport,
                 triangleFactory ?? throw new ArgumentNullException(nameof(triangleFactory)));
@@ -70,7 +73,8 @@ namespace RetroMesh.Engine
                     renderPosition.X,
                     renderPosition.Y,
                     renderPosition.Z,
-                    screenCoordinates);
+                    screenCoordinates,
+                    resolveViewportCullingMode(obj));
 
                 if (includeCrashBoxDebug(obj))
                 {
@@ -99,5 +103,8 @@ namespace RetroMesh.Engine
         private static bool IncludeEveryObject(TObject obj) => true;
 
         private static bool IncludeNoCrashBoxDebug(TObject obj) => false;
+
+        private static ProjectionViewportCullingMode ResolveTriangleCentroidCulling(TObject obj)
+            => ProjectionViewportCullingMode.TriangleCentroid;
     }
 }

@@ -50,7 +50,7 @@ namespace RetroMesh.Engine
             if (absX >= absZ)
                 return moveX >= 0f ? ImpactDirection.Left : ImpactDirection.Right;
 
-            return fallback;
+            return moveZ >= 0f ? ImpactDirection.Front : ImpactDirection.Back;
         }
 
         private static ImpactDirection EstimateDominantAxisDirection(float dx, float dy, float dz)
@@ -60,6 +60,9 @@ namespace RetroMesh.Engine
 
             if (Math.Abs(dx) > Math.Abs(dz))
                 return dx > 0 ? ImpactDirection.Right : ImpactDirection.Left;
+
+            if (Math.Abs(dz) > 0.001f)
+                return dz > 0 ? ImpactDirection.Front : ImpactDirection.Back;
 
             return ImpactDirection.Center;
         }

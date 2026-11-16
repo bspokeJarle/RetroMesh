@@ -6,6 +6,8 @@ namespace RetroMesh.Engine
         Bottom,
         Left,
         Right,
+        Front,
+        Back,
         Center
     }
 }

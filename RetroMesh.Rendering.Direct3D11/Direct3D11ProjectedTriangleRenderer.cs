@@ -26,6 +26,14 @@ public readonly record struct Direct3D11RenderTimings(
     int UploadBytes,
     bool BufferResized);
 
+public readonly record struct Direct3D11DepthOrderCounters(
+    long SortCalls,
+    long AscendingCalls,
+    long DescendingCalls,
+    long MixedCalls,
+    long EqualOnlyCalls,
+    long Triangles);
+
 public sealed class Direct3D11ProjectedTriangleRenderer :
     IProjectedTriangleRenderer<ProjectedTriangleMesh>, IDisposable
 {
@@ -88,6 +96,13 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     private bool disposed;
     private int renderingTriangleCount;
     private int nearPlaneTriangleCount;
+    private long depthSortCalls;
+    private long depthSortAscendingCalls;
+    private long depthSortDescendingCalls;
+    private long depthSortMixedCalls;
+    private long depthSortEqualOnlyCalls;
+    private long depthSortTriangleCount;
+    private bool depthOrderCountersEnabled;
     private readonly uint multisampleCount;
 
     public Direct3D11ProjectedTriangleRenderer(nint windowHandle, int width, int height)
@@ -161,7 +176,9 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 new InputElementDescription("TEXCOORD", 2, Format.R32_Float, 36, 0),
                 new InputElementDescription("TEXCOORD", 3, Format.R32G32B32_Float, 40, 0),
                 new InputElementDescription("TEXCOORD", 4, Format.R32G32B32_Float, 52, 0),
-                new InputElementDescription("TEXCOORD", 5, Format.R32_Float, 64, 0)
+                new InputElementDescription("TEXCOORD", 5, Format.R32_Float, 64, 0),
+                new InputElementDescription("TEXCOORD", 6, Format.R32G32B32_Float, 68, 0),
+                new InputElementDescription("TEXCOORD", 7, Format.R32_Float, 80, 0)
             ], vertexBytecode.Span);
             created.Push(inputLayout);
 
@@ -337,6 +354,26 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     public uint SupportedMultisampleCount => multisampleCount;
     public bool CapturePerformanceTimings { get; set; }
     public Direct3D11RenderTimings LastPerformanceTimings { get; private set; }
+    public Direct3D11DepthOrderCounters GetDepthOrderCounters() => new(
+        Interlocked.Read(ref depthSortCalls),
+        Interlocked.Read(ref depthSortAscendingCalls),
+        Interlocked.Read(ref depthSortDescendingCalls),
+        Interlocked.Read(ref depthSortMixedCalls),
+        Interlocked.Read(ref depthSortEqualOnlyCalls),
+        Interlocked.Read(ref depthSortTriangleCount));
+
+    public void SetDepthOrderCountersEnabled(bool enabled)
+        => depthOrderCountersEnabled = enabled;
+
+    public void ResetDepthOrderCounters()
+    {
+        Interlocked.Exchange(ref depthSortCalls, 0);
+        Interlocked.Exchange(ref depthSortAscendingCalls, 0);
+        Interlocked.Exchange(ref depthSortDescendingCalls, 0);
+        Interlocked.Exchange(ref depthSortMixedCalls, 0);
+        Interlocked.Exchange(ref depthSortEqualOnlyCalls, 0);
+        Interlocked.Exchange(ref depthSortTriangleCount, 0);
+    }
     public Color4 ClearColor { get; set; } = new(0.02f, 0.03f, 0.045f, 1f);
     public float ShadeNearZ { get; set; } = -1200f;
     public float ShadeFarZ { get; set; } = 1800f;
@@ -429,7 +466,31 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
 
         // The depth buffer resolves opaque overlap per pixel, but the blend state is
         // alpha-blended, so translucent triangles must still be submitted back-to-front.
-        ProjectedTriangleRenderMath.SortTrianglesByDepth(projectedTriangles);
+        if (depthOrderCountersEnabled)
+        {
+            ProjectedTriangleRenderMath.SortTrianglesByDepth(projectedTriangles, out DepthOrderKind order);
+            Interlocked.Increment(ref depthSortCalls);
+            Interlocked.Add(ref depthSortTriangleCount, projectedTriangles.Count);
+            switch (order)
+            {
+                case DepthOrderKind.Ascending:
+                    Interlocked.Increment(ref depthSortAscendingCalls);
+                    break;
+                case DepthOrderKind.Descending:
+                    Interlocked.Increment(ref depthSortDescendingCalls);
+                    break;
+                case DepthOrderKind.Mixed:
+                    Interlocked.Increment(ref depthSortMixedCalls);
+                    break;
+                case DepthOrderKind.Equal:
+                    Interlocked.Increment(ref depthSortEqualOnlyCalls);
+                    break;
+            }
+        }
+        else
+        {
+            ProjectedTriangleRenderMath.SortTrianglesByDepth(projectedTriangles);
+        }
         long sortTick = measure ? Stopwatch.GetTimestamp() : 0;
         BuildVerticesAndBatches(projectedTriangles);
         long buildTick = measure ? Stopwatch.GetTimestamp() : 0;
@@ -569,9 +630,11 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             Vector4 color = GetShadedColor(triangle);
             float useTexture = resolvedTexture == null ? 0f : 1f;
             float materialMode = (float)ResolveMaterialMode(triangle);
-            vertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture, triangle.ViewPosition1, triangle.ViewNormal1, materialMode));
-            vertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture, triangle.ViewPosition2, triangle.ViewNormal2, materialMode));
-            vertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture, triangle.ViewPosition3, triangle.ViewNormal3, materialMode));
+            Vector3 depthFadeColor = ParseRgb(triangle.DepthFadeColor);
+            float depthFadeAmount = Math.Clamp(triangle.DepthFadeAmount, 0f, 1f);
+            vertices.Add(CreateVertex(triangle.X1, triangle.Y1, triangle.Uv1, triangle.Rhw1, color, useTexture, triangle.ViewPosition1, triangle.ViewNormal1, materialMode, depthFadeColor, depthFadeAmount));
+            vertices.Add(CreateVertex(triangle.X2, triangle.Y2, triangle.Uv2, triangle.Rhw2, color, useTexture, triangle.ViewPosition2, triangle.ViewNormal2, materialMode, depthFadeColor, depthFadeAmount));
+            vertices.Add(CreateVertex(triangle.X3, triangle.Y3, triangle.Uv3, triangle.Rhw3, color, useTexture, triangle.ViewPosition3, triangle.ViewNormal3, materialMode, depthFadeColor, depthFadeAmount));
 
             if (ShouldCastShadow(triangle))
             {
@@ -595,7 +658,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                StringComparison.Ordinal)
            && ProjectedTriangleRenderMath.ResolveOpacity(triangle.Opacity) >= 0.5f;
 
-    private GpuVertex CreateVertex(int x, int y, TextureCoordinate uv, float rhw, Vector4 color, float useTexture, Vector3 viewPosition = default, Vector3 viewNormal = default, float materialMode = 0f)
+    private GpuVertex CreateVertex(int x, int y, TextureCoordinate uv, float rhw, Vector4 color, float useTexture, Vector3 viewPosition = default, Vector3 viewNormal = default, float materialMode = 0f, Vector3 depthFadeColor = default, float depthFadeAmount = 0f)
     {
         var (ndcX, ndcY) = ProjectedTriangleRenderMath.ScreenToNormalizedDevice(
             x, y, projectionWidth, projectionHeight);
@@ -610,7 +673,20 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             useTexture,
             viewPosition,
             viewNormal,
-            materialMode);
+            materialMode,
+            depthFadeColor,
+            depthFadeAmount);
+    }
+
+    private static Vector3 ParseRgb(string? color)
+    {
+        string hex = color?.Trim().TrimStart('#') ?? string.Empty;
+        if (hex.Length != 6 || !uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint rgb))
+            return Vector3.Zero;
+        return new Vector3(
+            ((rgb >> 16) & 255) / 255f,
+            ((rgb >> 8) & 255) / 255f,
+            (rgb & 255) / 255f);
     }
 
     private Vector4 GetShadedColor(ProjectedTriangleMesh triangle)
@@ -962,7 +1038,9 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         float UseTexture,
         Vector3 ViewPosition,
         Vector3 ViewNormal,
-        float MaterialMode);
+        float MaterialMode,
+        Vector3 DepthFadeColor,
+        float DepthFadeAmount);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct GpuLight(

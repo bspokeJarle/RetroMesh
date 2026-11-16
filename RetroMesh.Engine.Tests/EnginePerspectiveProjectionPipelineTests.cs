@@ -39,6 +39,31 @@ public class EnginePerspectiveProjectionPipelineTests
     }
 
     [TestMethod]
+    public void ConvertObjectTo2d_CullsByGeometricFaceNormalNotAuthoredLightingNormal()
+    {
+        Engine3dObject obj = CreateRenderableObject(isLit: true);
+        ITriangleMeshWithColorAndTexture triangle = obj.ObjectParts[0].Triangles[0];
+        triangle.noHidden = false;
+        triangle.LightingNormal = new EngineVector3(0f, 0f, -1f);
+        obj.Rotation = new EngineVector3();
+
+        new ObjectFrameTransformer().RotateObjectGeometry(obj);
+
+        Assert.AreEqual(1f, triangle.normal1.z, 0.001f,
+            "Visibility must follow transformed winding even when a separate shading normal faces away.");
+        Assert.AreEqual(-1f, triangle.LightingNormal.z, 0.001f,
+            "The authored shading normal must remain independent from the culling normal.");
+
+        var projected = new List<ProjectedTriangleMesh>();
+        CreatePipeline().ConvertObjectTo2d(obj, 500, 400, 0, projected);
+
+        Assert.AreEqual(1, projected.Count,
+            "A front-facing facade triangle must not disappear because of its lighting normal.");
+        Assert.AreEqual(-System.Numerics.Vector3.UnitZ, projected[0].ViewNormal1,
+            "Lighting must still consume the authored shading normal.");
+    }
+
+    [TestMethod]
     public void ConvertObjectTo2d_PropagatesOptInLightingFlag()
     {
         var pipeline = CreatePipeline();
@@ -190,6 +215,69 @@ public class EnginePerspectiveProjectionPipelineTests
         Assert.IsTrue(result.Capacity >= 2);
     }
 
+    [TestMethod]
+    public void ConvertObjectTo2d_WholeObjectMode_KeepsEveryTriangleWhenObjectBoundsOverlapViewport()
+    {
+        var pipeline = CreatePipeline();
+        var obj = CreateRenderableObject();
+        obj.ObjectParts[0].Triangles.Add(CreateTriangleAtX(400f));
+
+        var legacyResult = new List<ProjectedTriangleMesh>();
+        pipeline.ConvertObjectTo2d(obj, 500, 400, 0, legacyResult);
+
+        var wholeObjectResult = new List<ProjectedTriangleMesh>();
+        pipeline.ConvertObjectTo2d(
+            obj,
+            500,
+            400,
+            0,
+            wholeObjectResult,
+            ProjectionViewportCullingMode.WholeObject);
+
+        Assert.AreEqual(1, legacyResult.Count);
+        Assert.AreEqual(2, wholeObjectResult.Count);
+    }
+
+    [TestMethod]
+    public void ConvertObjectTo2d_WholeObjectMode_CullsEveryTriangleWhenProjectionIsInvalid()
+    {
+        var pipeline = CreatePipeline();
+        var obj = CreateRenderableObject();
+        obj.ObjectParts[0].Triangles.Add(CreateTriangleAtX(40f));
+        obj.ObjectParts[0].Triangles[1].vert1.z = 1500f;
+
+        var result = new List<ProjectedTriangleMesh>();
+        pipeline.ConvertObjectTo2d(
+            obj,
+            500,
+            400,
+            0,
+            result,
+            ProjectionViewportCullingMode.WholeObject);
+
+        Assert.AreEqual(0, result.Count);
+    }
+
+    [TestMethod]
+    public void PerspectiveWorldProjector_ResolvesWholeObjectCullingPerObject()
+    {
+        var projector = new PerspectiveWorldProjector<Engine3dObject, ProjectedTriangleMesh>(
+            new ProjectionViewport(1000, 800, 1500, 2),
+            static () => new ProjectedTriangleMesh(),
+            static (Engine3dObject obj, IProjectionViewport viewport, out RenderPosition position) =>
+            {
+                position = new RenderPosition(viewport.ScreenCenterX, viewport.ScreenCenterY, 0);
+                return true;
+            },
+            resolveViewportCullingMode: static _ => ProjectionViewportCullingMode.WholeObject);
+        var obj = CreateRenderableObject();
+        obj.ObjectParts[0].Triangles.Add(CreateTriangleAtX(400f));
+
+        List<ProjectedTriangleMesh> result = projector.ProjectToTriangles([obj], currentFrame: 1);
+
+        Assert.AreEqual(2, result.Count);
+    }
+
     private static PerspectiveProjectionPipeline<ProjectedTriangleMesh> CreatePipeline()
     {
         return new PerspectiveProjectionPipeline<ProjectedTriangleMesh>(
@@ -237,6 +325,19 @@ public class EnginePerspectiveProjectionPipelineTests
                     }
                 }
             }
+        };
+    }
+
+    private static EngineTriangleMeshWithColor CreateTriangleAtX(float x)
+    {
+        return new EngineTriangleMeshWithColor
+        {
+            Color = "ffffff",
+            noHidden = true,
+            normal1 = new EngineVector3(0f, 0f, 1f),
+            vert1 = new EngineVector3(x - 10f, -10f, 0f),
+            vert2 = new EngineVector3(x + 10f, -10f, 0f),
+            vert3 = new EngineVector3(x, 10f, 0f)
         };
     }
 

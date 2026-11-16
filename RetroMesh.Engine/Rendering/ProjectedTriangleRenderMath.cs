@@ -3,6 +3,14 @@ using System.Collections.Generic;
 
 namespace RetroMesh.Engine
 {
+    public enum DepthOrderKind
+    {
+        Ascending,
+        Descending,
+        Mixed,
+        Equal
+    }
+
     public readonly struct ProjectedTriangleRenderOptions
     {
         public bool GlowEffectsEnabled { get; init; }
@@ -80,6 +88,50 @@ namespace RetroMesh.Engine
             where TTriangle : IProjectedTriangle
         {
             triangles.Sort(static (a, b) => a.CalculatedZ.CompareTo(b.CalculatedZ));
+        }
+
+        public static void SortTrianglesByDepth(List<ProjectedTriangleMesh> triangles)
+        {
+            triangles.Sort();
+        }
+
+        public static void SortTrianglesByDepth(
+            List<ProjectedTriangleMesh> triangles,
+            out DepthOrderKind order)
+        {
+            int count = triangles.Count;
+            if (count < 2)
+            {
+                order = DepthOrderKind.Equal;
+                return;
+            }
+
+            int direction = 0;
+            for (int i = 1; i < count; i++)
+            {
+                int comparison = triangles[i - 1].CalculatedZ.CompareTo(triangles[i].CalculatedZ);
+                if (comparison == 0)
+                    continue;
+
+                int nextDirection = comparison < 0 ? 1 : -1;
+                if (direction == 0)
+                    direction = nextDirection;
+                else if (direction != nextDirection)
+                {
+                    triangles.Sort();
+                    order = DepthOrderKind.Mixed;
+                    return;
+                }
+            }
+
+            if (direction < 0)
+            {
+                triangles.Reverse();
+                order = DepthOrderKind.Descending;
+                return;
+            }
+
+            order = direction == 0 ? DepthOrderKind.Equal : DepthOrderKind.Ascending;
         }
 
         public static float GetTriangleShadeKey<TTriangle>(

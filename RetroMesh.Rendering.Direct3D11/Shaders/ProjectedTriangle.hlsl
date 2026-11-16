@@ -36,6 +36,8 @@ struct VertexInput
     float3 ViewPosition : TEXCOORD3;
     float3 ViewNormal : TEXCOORD4;
     float MaterialMode : TEXCOORD5;
+    float3 DepthFadeColor : TEXCOORD6;
+    float DepthFadeAmount : TEXCOORD7;
 };
 
 struct PixelInput
@@ -47,6 +49,8 @@ struct PixelInput
     float3 ViewPosition : TEXCOORD2;
     float3 ViewNormal : TEXCOORD3;
     nointerpolation float MaterialMode : TEXCOORD4;
+    nointerpolation float3 DepthFadeColor : TEXCOORD5;
+    nointerpolation float DepthFadeAmount : TEXCOORD6;
 };
 
 PixelInput VSMain(VertexInput input)
@@ -65,6 +69,8 @@ PixelInput VSMain(VertexInput input)
     output.ViewPosition = input.ViewPosition;
     output.ViewNormal = input.ViewNormal;
     output.MaterialMode = input.MaterialMode;
+    output.DepthFadeColor = input.DepthFadeColor;
+    output.DepthFadeAmount = input.DepthFadeAmount;
     return output;
 }
 
@@ -197,5 +203,6 @@ float4 PSMain(PixelInput input) : SV_TARGET
         baseColor.rgb *= CalculateLighting(input.ViewPosition, input.ViewNormal);
     else if (input.MaterialMode > 2.5f)
         baseColor.rgb = saturate(baseColor.rgb * 1.15f);
+    baseColor.rgb = lerp(baseColor.rgb, input.DepthFadeColor, saturate(input.DepthFadeAmount));
     return baseColor;
 }

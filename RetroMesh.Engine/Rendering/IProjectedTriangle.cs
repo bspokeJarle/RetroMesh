@@ -32,5 +32,7 @@ namespace RetroMesh.Engine
         Vector3 ViewNormal1 { get => Vector3.UnitZ; set { } }
         Vector3 ViewNormal2 { get => Vector3.UnitZ; set { } }
         Vector3 ViewNormal3 { get => Vector3.UnitZ; set { } }
+        string? DepthFadeColor { get => null; set { } }
+        float DepthFadeAmount { get => 0f; set { } }
     }
 }

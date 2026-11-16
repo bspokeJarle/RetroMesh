@@ -54,6 +54,25 @@ public class EngineCollisionPairMathTests
     }
 
     [TestMethod]
+    public void TryCreateBoxCollision_ReportsFrontAndBackForDepthContacts()
+    {
+        var front = Box(-10f, -10f, 5f, 10f, 10f, 25f);
+        var back = Box(-10f, -10f, -10f, 10f, 10f, 10f);
+
+        bool collided = CollisionPairMath.TryCreateBoxCollision(
+            boxIndexA: 0,
+            boxIndexB: 1,
+            front,
+            back,
+            new CollisionMargins(0f, 0f, 0f),
+            out var result);
+
+        Assert.IsTrue(collided);
+        Assert.AreEqual(ImpactDirection.Front, result.DirectionA);
+        Assert.AreEqual(ImpactDirection.Back, result.DirectionB);
+    }
+
+    [TestMethod]
     public void TryCreateParticleCollision_UsesVisibleMovementDirection()
     {
         var particleBox = Box(-1f, 395f, -1f, 1f, 397f, 1f);

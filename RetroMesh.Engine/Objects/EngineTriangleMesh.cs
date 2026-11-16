@@ -55,6 +55,8 @@ namespace RetroMesh.Engine
         public long? landBasedPosition { get; set; }
         public float angle { get; set; }
         public bool? noHidden { get; set; }
+        public string? DepthFadeColor { get; set; }
+        public float DepthFadeAmount { get; set; }
 
         protected virtual IVector3 CreateVector() => new EngineVector3();
     }

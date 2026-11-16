@@ -489,6 +489,8 @@ namespace RetroMesh.Engine
                 ImpactDirection.Bottom => new EngineVector3(0f, 1f, 0f),
                 ImpactDirection.Left => new EngineVector3(-1f, 0f, 0f),
                 ImpactDirection.Right => new EngineVector3(1f, 0f, 0f),
+                ImpactDirection.Front => new EngineVector3(0f, 0f, 1f),
+                ImpactDirection.Back => new EngineVector3(0f, 0f, -1f),
                 ImpactDirection.Center => new EngineVector3(0f, -1f, 0f),
                 _ => Copy(normal)
             };

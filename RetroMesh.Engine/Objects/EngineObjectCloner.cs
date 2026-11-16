@@ -132,6 +132,8 @@ namespace RetroMesh.Engine
             triangleCopy.Uv3 = triangle.Uv3;
             triangleCopy.IsLit = triangle.IsLit;
             triangleCopy.MaterialMode = triangle.MaterialMode;
+            triangleCopy.DepthFadeColor = triangle.DepthFadeColor;
+            triangleCopy.DepthFadeAmount = triangle.DepthFadeAmount;
             triangleCopy.noHidden = triangle.noHidden;
 
             var mesh = triangle as EngineTriangleMesh;

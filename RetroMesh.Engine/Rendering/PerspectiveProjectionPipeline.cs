@@ -69,14 +69,24 @@ namespace RetroMesh.Engine
             double objPosX,
             double objPosY,
             double objPosZ,
-            IList<TTriangle> result)
+            IList<TTriangle> result,
+            ProjectionViewportCullingMode viewportCullingMode = ProjectionViewportCullingMode.TriangleCentroid)
         {
             var parts = obj.ObjectParts;
+            double perspectiveAdjustment = viewport.PerspectiveAdjustment;
+            double objectZoom = viewport.ObjectZoom;
             float objectOffsetsZ = obj.ObjectOffsets?.z ?? 0f;
             float objectOffsetsX = obj.ObjectOffsets?.x ?? 0f;
             float objectOffsetsY = obj.ObjectOffsets?.y ?? 0f;
             string? objectName = obj.ObjectName;
             float zSortBias = obj.ZSortBias;
+            int objectResultStart = result.Count;
+            bool wholeObjectInvalid = false;
+            bool hasProjectedVertex = false;
+            double minProjectedX = double.PositiveInfinity;
+            double maxProjectedX = double.NegativeInfinity;
+            double minProjectedY = double.PositiveInfinity;
+            double maxProjectedY = double.NegativeInfinity;
 
             for (int partIndex = 0; partIndex < parts.Count; partIndex++)
             {
@@ -85,6 +95,10 @@ namespace RetroMesh.Engine
                     continue;
 
                 var triangles = part.Triangles;
+                string? partName = part.PartName;
+                string projectedPartName = partName ?? string.Empty;
+                bool useEffectRenderingPipeline =
+                    RenderPipelineMarkers.ShouldUseEffectRenderingPipeline(objectName, partName);
                 for (int triangleIndex = 0; triangleIndex < triangles.Count; triangleIndex++)
                 {
                     var triangle = triangles[triangleIndex];
@@ -96,20 +110,36 @@ namespace RetroMesh.Engine
                     var v2 = triangle.vert2;
                     var v3 = triangle.vert3;
 
-                    var (p1, rhw1) = ProjectVertex(v1, objPosX, objPosY, objPosZ);
-                    var (p2, rhw2) = ProjectVertex(v2, objPosX, objPosY, objPosZ);
-                    var (p3, rhw3) = ProjectVertex(v3, objPosX, objPosY, objPosZ);
+                    var (p1, rhw1) = ProjectVertex(
+                        v1, objPosX, objPosY, objPosZ, perspectiveAdjustment, objectZoom);
+                    var (p2, rhw2) = ProjectVertex(
+                        v2, objPosX, objPosY, objPosZ, perspectiveAdjustment, objectZoom);
+                    var (p3, rhw3) = ProjectVertex(
+                        v3, objPosX, objPosY, objPosZ, perspectiveAdjustment, objectZoom);
                     var (x1, y1) = p1;
                     var (x2, y2) = p2;
                     var (x3, y3) = p3;
 
                     if (double.IsNaN(x1) || double.IsNaN(x2) || double.IsNaN(x3))
+                    {
+                        wholeObjectInvalid |= viewportCullingMode == ProjectionViewportCullingMode.WholeObject;
                         continue;
+                    }
+
+                    if (viewportCullingMode == ProjectionViewportCullingMode.WholeObject)
+                    {
+                        hasProjectedVertex = true;
+                        minProjectedX = Math.Min(minProjectedX, Math.Min(x1, Math.Min(x2, x3)));
+                        maxProjectedX = Math.Max(maxProjectedX, Math.Max(x1, Math.Max(x2, x3)));
+                        minProjectedY = Math.Min(minProjectedY, Math.Min(y1, Math.Min(y2, y3)));
+                        maxProjectedY = Math.Max(maxProjectedY, Math.Max(y1, Math.Max(y2, y3)));
+                    }
 
                     double xFactor = (x1 + x2 + x3) / 3;
                     double yFactor = (y1 + y2 + y3) / 3;
 
-                    if (!ProjectionMath.IsOnScreen(xFactor, yFactor, viewport))
+                    if (viewportCullingMode == ProjectionViewportCullingMode.TriangleCentroid
+                        && !ProjectionMath.IsOnScreen(xFactor, yFactor, viewport))
                         continue;
 
                     var projected = triangleFactory();
@@ -142,11 +172,41 @@ namespace RetroMesh.Engine
                     projected.ViewNormal1 = viewNormal;
                     projected.ViewNormal2 = viewNormal;
                     projected.ViewNormal3 = viewNormal;
-                    projected.PartName = part.PartName ?? string.Empty;
-                    projected.UseEffectRenderingPipeline = RenderPipelineMarkers.ShouldUseEffectRenderingPipeline(objectName, part.PartName);
+                    projected.DepthFadeColor = triangle.DepthFadeColor;
+                    projected.DepthFadeAmount = triangle.DepthFadeAmount;
+                    projected.PartName = projectedPartName;
+                    projected.UseEffectRenderingPipeline = useEffectRenderingPipeline;
                     result.Add(projected);
                 }
             }
+
+            if (viewportCullingMode == ProjectionViewportCullingMode.WholeObject
+                && (wholeObjectInvalid
+                    || !hasProjectedVertex
+                    || !ProjectedBoundsIntersectViewport(
+                        minProjectedX,
+                        maxProjectedX,
+                        minProjectedY,
+                        maxProjectedY)))
+            {
+                while (result.Count > objectResultStart)
+                    result.RemoveAt(result.Count - 1);
+            }
+        }
+
+        private bool ProjectedBoundsIntersectViewport(
+            double minX,
+            double maxX,
+            double minY,
+            double maxY)
+        {
+            const double marginFactor = 0.20;
+            double horizontalMargin = viewport.ScreenWidth * marginFactor;
+            double verticalMargin = viewport.ScreenHeight * marginFactor;
+            return maxX >= -horizontalMargin
+                && minX <= viewport.ScreenWidth + horizontalMargin
+                && maxY >= -verticalMargin
+                && minY <= viewport.ScreenHeight + verticalMargin;
         }
 
         private static Vector3 ToViewPosition(
@@ -178,6 +238,9 @@ namespace RetroMesh.Engine
             if (obj.CrashBoxes == null)
                 return;
 
+            double perspectiveAdjustment = viewport.PerspectiveAdjustment;
+            double objectZoom = viewport.ObjectZoom;
+
             for (int boxIndex = 0; boxIndex < obj.CrashBoxes.Count; boxIndex++)
             {
                 var crashBox = obj.CrashBoxes[boxIndex];
@@ -189,9 +252,12 @@ namespace RetroMesh.Engine
                     var v1 = crashBox[i1];
                     var v2 = crashBox[i2];
                     var v3 = crashBox[i3];
-                    var (p1, rhw1) = ProjectVertex(v1, objPosX, objPosY, objPosZ);
-                    var (p2, rhw2) = ProjectVertex(v2, objPosX, objPosY, objPosZ);
-                    var (p3, rhw3) = ProjectVertex(v3, objPosX, objPosY, objPosZ);
+                    var (p1, rhw1) = ProjectVertex(
+                        v1, objPosX, objPosY, objPosZ, perspectiveAdjustment, objectZoom);
+                    var (p2, rhw2) = ProjectVertex(
+                        v2, objPosX, objPosY, objPosZ, perspectiveAdjustment, objectZoom);
+                    var (p3, rhw3) = ProjectVertex(
+                        v3, objPosX, objPosY, objPosZ, perspectiveAdjustment, objectZoom);
 
                     if (double.IsNaN(p1.x) || double.IsNaN(p2.x) || double.IsNaN(p3.x))
                         continue;
@@ -229,18 +295,19 @@ namespace RetroMesh.Engine
             IVector3 vertex,
             double objPosX,
             double objPosY,
-            double objPosZ)
+            double objPosZ,
+            double perspectiveAdjustment,
+            double objectZoom)
         {
-            return ProjectionMath.TryProjectVertexWithReciprocalW(
-                vertex,
-                objPosX,
-                objPosY,
-                objPosZ,
-                viewport,
-                out var screenPoint,
-                out float reciprocalW)
-                ? (screenPoint, reciprocalW)
-                : ((double.NaN, double.NaN), 0f);
+            double denominator = -vertex.z + objPosZ + perspectiveAdjustment;
+            if (denominator <= 1.0)
+                return ((double.NaN, double.NaN), 0f);
+
+            double factor = perspectiveAdjustment / denominator;
+            return ((
+                vertex.x * factor * objectZoom + objPosX,
+                vertex.y * factor * objectZoom + objPosY),
+                (float)factor);
         }
 
     }

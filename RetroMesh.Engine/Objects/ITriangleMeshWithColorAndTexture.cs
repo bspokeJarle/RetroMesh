@@ -11,5 +11,9 @@ namespace RetroMesh.Engine
         bool IsLit { get => false; set { } }
         TriangleMaterialMode MaterialMode { get => TriangleMaterialMode.Legacy; set { } }
         IVector3? LightingNormal { get => null; set { } }
+        // Optional post-material fade. Defaults preserve every existing
+        // RetroMesh consumer and direct interface implementation.
+        string? DepthFadeColor { get => null; set { } }
+        float DepthFadeAmount { get => 0f; set { } }
     }
 }

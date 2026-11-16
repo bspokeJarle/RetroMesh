@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace RetroMesh.Engine
 {
-    public struct ProjectedTriangleMesh : IProjectedTriangle
+    public struct ProjectedTriangleMesh : IProjectedTriangle, IComparable<ProjectedTriangleMesh>
     {
         public string PartName { get; set; }
         public bool UseEffectRenderingPipeline { get; set; }
@@ -36,5 +36,10 @@ namespace RetroMesh.Engine
         public Vector3 ViewNormal1 { get; set; }
         public Vector3 ViewNormal2 { get; set; }
         public Vector3 ViewNormal3 { get; set; }
+        public string? DepthFadeColor { get; set; }
+        public float DepthFadeAmount { get; set; }
+
+        public readonly int CompareTo(ProjectedTriangleMesh other)
+            => CalculatedZ.CompareTo(other.CalculatedZ);
     }
 }
