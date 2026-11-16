@@ -39,6 +39,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
 
     private const int InitialTriangleCapacity = 1024;
     private const int SwapChainBufferCount = 2;
+    private const uint PreferredMultisampleCount = 4;
     private const string ShaderResourceName = "RetroMesh.Rendering.Direct3D11.Shaders.ProjectedTriangle.hlsl";
     private static readonly int VertexStride = Marshal.SizeOf<GpuVertex>();
     private readonly List<GpuVertex> vertices = new(InitialTriangleCapacity * 3);
@@ -57,6 +58,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     private readonly ID3D11InputLayout inputLayout;
     private readonly ID3D11SamplerState pointSampler;
     private readonly ID3D11SamplerState linearSampler;
+    private readonly ID3D11SamplerState anisotropicSampler;
     private readonly ID3D11SamplerState shadowSampler;
     private readonly ID3D11RasterizerState rasterizerState;
     private readonly ID3D11RasterizerState shadowRasterizerState;
@@ -70,6 +72,10 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     private ID3D11RenderTargetView? renderTarget;
     private ID3D11Texture2D? depthBuffer;
     private ID3D11DepthStencilView? depthStencilView;
+    private ID3D11Texture2D? multisampleColorBuffer;
+    private ID3D11RenderTargetView? multisampleRenderTarget;
+    private ID3D11Texture2D? multisampleDepthBuffer;
+    private ID3D11DepthStencilView? multisampleDepthStencilView;
     private ID3D11Buffer? vertexBuffer;
     private ID3D11Buffer? shadowVertexBuffer;
     private int vertexCapacity;
@@ -82,6 +88,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     private bool disposed;
     private int renderingTriangleCount;
     private int nearPlaneTriangleCount;
+    private readonly uint multisampleCount;
 
     public Direct3D11ProjectedTriangleRenderer(nint windowHandle, int width, int height)
     {
@@ -110,6 +117,11 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             created.Push(context);
             created.Push(device);
             FeatureLevel = featureLevel;
+            multisampleCount =
+                device.CheckMultisampleQualityLevels(Format.B8G8R8A8_UNorm, PreferredMultisampleCount) > 0
+                && device.CheckMultisampleQualityLevels(Format.D32_Float, PreferredMultisampleCount) > 0
+                    ? PreferredMultisampleCount
+                    : 1;
 
             var swapChainDescription = new SwapChainDescription1
             {
@@ -175,6 +187,18 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 MaxLOD = float.MaxValue
             });
             created.Push(linearSampler);
+            anisotropicSampler = device.CreateSamplerState(new SamplerDescription
+            {
+                Filter = Filter.Anisotropic,
+                AddressU = TextureAddressMode.Clamp,
+                AddressV = TextureAddressMode.Clamp,
+                AddressW = TextureAddressMode.Clamp,
+                ComparisonFunc = ComparisonFunction.Never,
+                MaxAnisotropy = 8,
+                MinLOD = 0,
+                MaxLOD = float.MaxValue
+            });
+            created.Push(anisotropicSampler);
             shadowSampler = device.CreateSamplerState(new SamplerDescription
             {
                 Filter = Filter.ComparisonMinMagLinearMipPoint,
@@ -193,7 +217,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 CullMode = CullMode.None,
                 DepthClipEnable = false,
                 ScissorEnable = false,
-                MultisampleEnable = false,
+                MultisampleEnable = true,
                 AntialiasedLineEnable = false
             });
             created.Push(rasterizerState);
@@ -262,6 +286,10 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         }
         catch
         {
+            multisampleDepthStencilView?.Dispose();
+            multisampleDepthBuffer?.Dispose();
+            multisampleRenderTarget?.Dispose();
+            multisampleColorBuffer?.Dispose();
             depthStencilView?.Dispose();
             depthBuffer?.Dispose();
             renderTarget?.Dispose();
@@ -305,6 +333,8 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
     public Direct3D11TextureRegistry Textures => textureRegistry;
     public string? BackgroundTextureId { get; set; }
     public bool VerticalSync { get; set; } = true;
+    public bool MultisampleAntialiasingEnabled { get; set; }
+    public uint SupportedMultisampleCount => multisampleCount;
     public bool CapturePerformanceTimings { get; set; }
     public Direct3D11RenderTimings LastPerformanceTimings { get; private set; }
     public Color4 ClearColor { get; set; } = new(0.02f, 0.03f, 0.045f, 1f);
@@ -358,10 +388,18 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         }
 
         context.UnsetRenderTargets();
+        multisampleDepthStencilView?.Dispose();
+        multisampleDepthBuffer?.Dispose();
+        multisampleRenderTarget?.Dispose();
+        multisampleColorBuffer?.Dispose();
         depthStencilView?.Dispose();
         depthBuffer?.Dispose();
         renderTarget?.Dispose();
         backBuffer?.Dispose();
+        multisampleDepthStencilView = null;
+        multisampleDepthBuffer = null;
+        multisampleRenderTarget = null;
+        multisampleColorBuffer = null;
         depthStencilView = null;
         depthBuffer = null;
         renderTarget = null;
@@ -406,13 +444,23 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         RenderShadowMaps();
         long uploadTick = measure ? Stopwatch.GetTimestamp() : 0;
 
-        context.OMSetRenderTargets(renderTarget!, depthStencilView);
+        bool useMultisampling = MultisampleAntialiasingEnabled
+            && multisampleRenderTarget != null
+            && multisampleDepthStencilView != null;
+        ID3D11RenderTargetView activeRenderTarget = useMultisampling
+            ? multisampleRenderTarget!
+            : renderTarget!;
+        ID3D11DepthStencilView activeDepthStencil = useMultisampling
+            ? multisampleDepthStencilView!
+            : depthStencilView!;
+
+        context.OMSetRenderTargets(activeRenderTarget, activeDepthStencil);
         context.OMSetBlendState(blendState);
         context.OMSetDepthStencilState(depthStencilState);
         context.RSSetState(rasterizerState);
         SetAspectFitViewport();
-        context.ClearRenderTargetView(renderTarget!, ClearColor);
-        context.ClearDepthStencilView(depthStencilView!, DepthStencilClearFlags.Depth, 1f, 0);
+        context.ClearRenderTargetView(activeRenderTarget, ClearColor);
+        context.ClearDepthStencilView(activeDepthStencil, DepthStencilClearFlags.Depth, 1f, 0);
         context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         context.IASetInputLayout(inputLayout);
         context.IASetVertexBuffer(0, vertexBuffer!, (uint)VertexStride);
@@ -429,13 +477,22 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             context.PSSetShaderResource(0, textureRegistry.GetViewOrFallback(batch.TextureId));
             context.PSSetSampler(
                 0,
-                textureRegistry.GetSampling(batch.TextureId) == TextureSamplingMode.Linear
-                    ? linearSampler
-                    : pointSampler);
+                ResolveSampler(batch.TextureId));
             context.Draw((uint)batch.VertexCount, (uint)batch.StartVertex);
         }
 
         long drawTick = measure ? Stopwatch.GetTimestamp() : 0;
+
+        if (useMultisampling)
+        {
+            context.UnsetRenderTargets();
+            context.ResolveSubresource(
+                backBuffer!,
+                0,
+                multisampleColorBuffer!,
+                0,
+                Format.B8G8R8A8_UNorm);
+        }
 
         swapChain.Present(VerticalSync ? 1u : 0u, PresentFlags.None).CheckError();
         if (measure)
@@ -654,9 +711,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
                 context.PSSetShaderResource(0, textureRegistry.GetViewOrFallback(batch.TextureId));
                 context.PSSetSampler(
                     0,
-                    textureRegistry.GetSampling(batch.TextureId) == TextureSamplingMode.Linear
-                        ? linearSampler
-                        : pointSampler);
+                    ResolveSampler(batch.TextureId));
                 context.Draw((uint)batch.VertexCount, (uint)batch.StartVertex);
             }
         }
@@ -817,7 +872,44 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
             BindFlags = BindFlags.DepthStencil
         });
         depthStencilView = device.CreateDepthStencilView(depthBuffer);
+
+        if (multisampleCount <= 1)
+            return;
+
+        var multisampleDescription = new SampleDescription(multisampleCount, 0);
+        multisampleColorBuffer = device.CreateTexture2D(new Texture2DDescription
+        {
+            Width = (uint)width,
+            Height = (uint)height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.B8G8R8A8_UNorm,
+            SampleDescription = multisampleDescription,
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.RenderTarget
+        });
+        multisampleRenderTarget = device.CreateRenderTargetView(multisampleColorBuffer);
+        multisampleDepthBuffer = device.CreateTexture2D(new Texture2DDescription
+        {
+            Width = (uint)width,
+            Height = (uint)height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.D32_Float,
+            SampleDescription = multisampleDescription,
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.DepthStencil
+        });
+        multisampleDepthStencilView = device.CreateDepthStencilView(multisampleDepthBuffer);
     }
+
+    private ID3D11SamplerState ResolveSampler(string? textureId)
+        => textureRegistry.GetSampling(textureId) switch
+        {
+            TextureSamplingMode.Anisotropic => anisotropicSampler,
+            TextureSamplingMode.Linear => linearSampler,
+            _ => pointSampler
+        };
 
     public void Dispose()
     {
@@ -836,6 +928,7 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         blendState.Dispose();
         shadowRasterizerState.Dispose();
         rasterizerState.Dispose();
+        anisotropicSampler.Dispose();
         linearSampler.Dispose();
         pointSampler.Dispose();
         shadowSampler.Dispose();
@@ -844,6 +937,10 @@ public sealed class Direct3D11ProjectedTriangleRenderer :
         shadowVertexShader.Dispose();
         pixelShader.Dispose();
         vertexShader.Dispose();
+        multisampleDepthStencilView?.Dispose();
+        multisampleDepthBuffer?.Dispose();
+        multisampleRenderTarget?.Dispose();
+        multisampleColorBuffer?.Dispose();
         depthStencilView?.Dispose();
         depthBuffer?.Dispose();
         renderTarget?.Dispose();

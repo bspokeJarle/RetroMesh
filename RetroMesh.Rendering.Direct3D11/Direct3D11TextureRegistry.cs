@@ -1,12 +1,14 @@
 using Vortice.Direct3D11;
 using Vortice.DXGI;
+using System.Runtime.InteropServices;
 
 namespace RetroMesh.Rendering.Direct3D11;
 
 public enum TextureSamplingMode
 {
     Point,
-    Linear
+    Linear,
+    Anisotropic
 }
 
 /// <summary>
@@ -77,25 +79,87 @@ public sealed class Direct3D11TextureRegistry : IDisposable
         ReadOnlySpan<byte> pixels,
         TextureSamplingMode sampling = TextureSamplingMode.Point)
     {
-        fixed (byte* data = pixels)
+        if (sampling != TextureSamplingMode.Anisotropic)
         {
-            var description = new Texture2DDescription
+            fixed (byte* data = pixels)
             {
-                Width = (uint)width,
-                Height = (uint)height,
-                MipLevels = 1,
-                ArraySize = 1,
-                Format = Format.B8G8R8A8_UNorm,
-                SampleDescription = new SampleDescription(1, 0),
-                Usage = ResourceUsage.Immutable,
-                BindFlags = BindFlags.ShaderResource,
-                CPUAccessFlags = CpuAccessFlags.None
-            };
-            var initialData = new SubresourceData(data, (uint)(width * 4));
-            ID3D11Texture2D texture = device.CreateTexture2D(description, [initialData]);
-            ID3D11ShaderResourceView view = device.CreateShaderResourceView(texture);
-            return new TextureResource(texture, view, sampling);
+                return CreateImmutableTexture(width, height, 1,
+                    [new SubresourceData(data, (uint)(width * 4))], sampling);
+            }
         }
+
+        List<MipLevel> levels = BuildMipChain(width, height, pixels);
+        var handles = new GCHandle[levels.Count];
+        try
+        {
+            var initialData = new SubresourceData[levels.Count];
+            for (int index = 0; index < levels.Count; index++)
+            {
+                handles[index] = GCHandle.Alloc(levels[index].Pixels, GCHandleType.Pinned);
+                initialData[index] = new SubresourceData(
+                    handles[index].AddrOfPinnedObject().ToPointer(),
+                    (uint)(levels[index].Width * 4));
+            }
+            return CreateImmutableTexture(width, height, levels.Count, initialData, sampling);
+        }
+        finally
+        {
+            foreach (GCHandle handle in handles)
+                if (handle.IsAllocated)
+                    handle.Free();
+        }
+    }
+
+    private TextureResource CreateImmutableTexture(int width, int height, int mipLevels,
+        SubresourceData[] initialData, TextureSamplingMode sampling)
+    {
+        ID3D11Texture2D texture = device.CreateTexture2D(new Texture2DDescription
+        {
+            Width = (uint)width,
+            Height = (uint)height,
+            MipLevels = (uint)mipLevels,
+            ArraySize = 1,
+            Format = Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Immutable,
+            BindFlags = BindFlags.ShaderResource,
+            CPUAccessFlags = CpuAccessFlags.None
+        }, initialData);
+        return new TextureResource(texture, device.CreateShaderResourceView(texture), sampling);
+    }
+
+    private static List<MipLevel> BuildMipChain(int width, int height, ReadOnlySpan<byte> source)
+    {
+        var levels = new List<MipLevel>();
+        byte[] current = source.ToArray();
+        int currentWidth = width;
+        int currentHeight = height;
+        levels.Add(new MipLevel(currentWidth, currentHeight, current));
+        while (currentWidth > 1 || currentHeight > 1)
+        {
+            int nextWidth = Math.Max(1, currentWidth / 2);
+            int nextHeight = Math.Max(1, currentHeight / 2);
+            var next = new byte[nextWidth * nextHeight * 4];
+            for (int y = 0; y < nextHeight; y++)
+            for (int x = 0; x < nextWidth; x++)
+            for (int channel = 0; channel < 4; channel++)
+            {
+                int sum = 0;
+                for (int oy = 0; oy < 2; oy++)
+                for (int ox = 0; ox < 2; ox++)
+                {
+                    int sx = Math.Min(currentWidth - 1, x * 2 + ox);
+                    int sy = Math.Min(currentHeight - 1, y * 2 + oy);
+                    sum += current[(sy * currentWidth + sx) * 4 + channel];
+                }
+                next[(y * nextWidth + x) * 4 + channel] = (byte)(sum / 4);
+            }
+            current = next;
+            currentWidth = nextWidth;
+            currentHeight = nextHeight;
+            levels.Add(new MipLevel(currentWidth, currentHeight, current));
+        }
+        return levels;
     }
 
     void IDisposable.Dispose()
@@ -120,4 +184,6 @@ public sealed class Direct3D11TextureRegistry : IDisposable
             texture.Dispose();
         }
     }
+
+    private sealed record MipLevel(int Width, int Height, byte[] Pixels);
 }
