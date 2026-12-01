@@ -21,6 +21,7 @@ namespace RetroMesh.Engine
         private readonly Func<TObject, bool> includeObject;
         private readonly Func<TObject, bool> includeCrashBoxDebug;
         private readonly Func<TObject, ProjectionViewportCullingMode> resolveViewportCullingMode;
+        private readonly bool usePerspectiveFacing;
 
         public PerspectiveWorldProjector(
             IProjectionViewport viewport,
@@ -28,13 +29,15 @@ namespace RetroMesh.Engine
             TryResolveRenderPosition<TObject> tryResolveRenderPosition,
             Func<TObject, bool>? includeObject = null,
             Func<TObject, bool>? includeCrashBoxDebug = null,
-            Func<TObject, ProjectionViewportCullingMode>? resolveViewportCullingMode = null)
+            Func<TObject, ProjectionViewportCullingMode>? resolveViewportCullingMode = null,
+            bool usePerspectiveFacing = false)
         {
             this.viewport = viewport ?? throw new ArgumentNullException(nameof(viewport));
             this.tryResolveRenderPosition = tryResolveRenderPosition ?? throw new ArgumentNullException(nameof(tryResolveRenderPosition));
             this.includeObject = includeObject ?? IncludeEveryObject;
             this.includeCrashBoxDebug = includeCrashBoxDebug ?? IncludeNoCrashBoxDebug;
             this.resolveViewportCullingMode = resolveViewportCullingMode ?? ResolveTriangleCentroidCulling;
+            this.usePerspectiveFacing = usePerspectiveFacing;
             projectionPipeline = new PerspectiveProjectionPipeline<TTriangle>(
                 this.viewport,
                 triangleFactory ?? throw new ArgumentNullException(nameof(triangleFactory)));
@@ -74,7 +77,8 @@ namespace RetroMesh.Engine
                     renderPosition.Y,
                     renderPosition.Z,
                     screenCoordinates,
-                    resolveViewportCullingMode(obj));
+                    resolveViewportCullingMode(obj),
+                    usePerspectiveFacing);
 
                 if (includeCrashBoxDebug(obj))
                 {

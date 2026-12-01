@@ -70,7 +70,8 @@ namespace RetroMesh.Engine
             double objPosY,
             double objPosZ,
             IList<TTriangle> result,
-            ProjectionViewportCullingMode viewportCullingMode = ProjectionViewportCullingMode.TriangleCentroid)
+            ProjectionViewportCullingMode viewportCullingMode = ProjectionViewportCullingMode.TriangleCentroid,
+            bool usePerspectiveFacing = false)
         {
             var parts = obj.ObjectParts;
             double perspectiveAdjustment = viewport.PerspectiveAdjustment;
@@ -103,10 +104,19 @@ namespace RetroMesh.Engine
                 {
                     var triangle = triangles[triangleIndex];
                     var normal = triangle.normal1;
-                    if (normal.z <= 0 && !(triangle.noHidden ?? false))
-                        continue;
-
                     var v1 = triangle.vert1;
+                    if (!(triangle.noHidden ?? false))
+                    {
+                        // In mesh space the virtual eye is at the denominator's zero.
+                        // The legacy central-ray test remains the default for existing callers.
+                        double facing = usePerspectiveFacing
+                            ? -normal.x * v1.x - normal.y * v1.y
+                                + normal.z * (objPosZ + perspectiveAdjustment - v1.z)
+                            : normal.z;
+                        if (facing <= 0)
+                            continue;
+                    }
+
                     var v2 = triangle.vert2;
                     var v3 = triangle.vert3;
 
